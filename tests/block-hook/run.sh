@@ -107,6 +107,59 @@ run_hook "$(evt "$EVAL_TOOL" "$(jq -n --arg f "() => { /* observe.js __qaObserve
 check "spoof: observe marker/name only, no shipped body: exit 2 (denied)" "$RC" "2"
 
 # ===========================================================================
+# The census crawl's OWN read-only payloads (skills/taking-surface-census/
+# scripts/crawl-safety.js and form-inventory.js) must be ALLOWED: before
+# 0.12.4 crawl-safety.js was denied for its `window.__qaRouteMatch = ...`
+# side effect, so the census could not run. Same content-addressed allowance
+# as observe.js: a tampered copy or appended code is still DENIED.
+# ===========================================================================
+CENSUS_DIR="$ROOT/skills/taking-surface-census/scripts"
+CS_SRC="$(cat "$CENSUS_DIR/crawl-safety.js")"
+FI_SRC="$(cat "$CENSUS_DIR/form-inventory.js")"
+run_hook "$(evt "$EVAL_TOOL" "$(jq -n --arg f "() => {
+$CS_SRC
+}" '{function:$f}')")"
+check "crawl-safety.js verbatim (wrapped): exit 0 (allowed)" "$RC" "0"
+check "crawl-safety.js verbatim: no deny JSON on stdout" "$OUT" ""
+
+run_hook "$(evt "$EVAL_TOOL" "$(jq -n --arg f "$FI_SRC" '{function:$f}')")"
+check "form-inventory.js verbatim (bare): exit 0 (allowed)" "$RC" "0"
+
+CS_TAMPERED="$(printf '%s' "$CS_SRC" | sed 's/window.__qaRouteMatch = PAGE_ROUTE_MATCH()/window.__qaRouteMatch = PAGE_ROUTE_MATCH(), document.title = "x"/')"
+[[ "$CS_TAMPERED" != "$CS_SRC" ]] || { echo "FAIL - tamper sed did not apply (crawl-safety.js entry point changed?)"; FAIL=$((FAIL+1)); }
+run_hook "$(evt "$EVAL_TOOL" "$(jq -n --arg f "() => {
+$CS_TAMPERED
+}" '{function:$f}')")"
+check "spoof: crawl-safety.js with a tampered entry point: exit 2 (denied)" "$RC" "2"
+check "spoof (tampered crawl-safety): deny JSON valid+shaped" "$(deny_json_ok "$OUT" && echo yes || echo no)" "yes"
+
+run_hook "$(evt "$EVAL_TOOL" "$(jq -n --arg f "() => {
+$CS_SRC
+;document.querySelector('form').requestSubmit();
+}" '{function:$f}')")"
+check "spoof: crawl-safety.js + appended form requestSubmit: exit 2 (denied)" "$RC" "2"
+
+# The census options: window.__qaCrawlOptions assigned a strict JSON object
+# literal is the ONE sanctioned shape; any look-alike carrying code is denied.
+run_hook "$(evt "$EVAL_TOOL" "$(jq -n --arg f '() => { window.__qaCrawlOptions = {"denyPatterns": ["/logout", "\\/admin\\/.*delete"]}; }' '{function:$f}')")"
+check "census options (JSON literal): exit 0 (allowed)" "$RC" "0"
+
+run_hook "$(evt "$EVAL_TOOL" "$(jq -n --arg f '() => { window.__qaCrawlOptions = {"denyPatterns": []}; window.location = "/logout"; }' '{function:$f}')")"
+check "spoof: census options + a window write: exit 2 (denied)" "$RC" "2"
+
+run_hook "$(evt "$EVAL_TOOL" "$(jq -n --arg f '() => { window.__qaCrawlOptions = {"denyPatterns": fetch("/api/items", {method: "POST"})}; }' '{function:$f}')")"
+check "spoof: census options whose value is a call: exit 2 (denied)" "$RC" "2"
+
+run_hook "$(evt "$EVAL_TOOL" "$(jq -n --arg f '() => { window.__qaCrawlOptions = { denyPatterns: [] }; }' '{function:$f}')")"
+check "spoof: census options as a JS (non-JSON) object: exit 2 (denied)" "$RC" "2"
+
+run_hook "$(evt "$EVAL_TOOL" "$(jq -n --arg f '() => { window.__qaCrawlOptions = {"a": 1}.constructor; }' '{function:$f}')")"
+check "spoof: census options with code chained after the literal: exit 2 (denied)" "$RC" "2"
+
+run_hook "$(evt "$EVAL_TOOL" "$(jq -n --arg f '() => { document.cookie = window.__qaCrawlOptions = {"a": 1}; }' '{function:$f}')")"
+check "spoof: census options inside a document write: exit 2 (denied)" "$RC" "2"
+
+# ===========================================================================
 # browser_run_code_unsafe -> ALWAYS exit 2, regardless of payload (even a
 # read-only-looking one -- the tool itself is the absolute, not its content).
 # ===========================================================================

@@ -13,9 +13,9 @@
  * Side effect (browser): sets `window.__qaRouteMatch` to `page:<component>` read from Inertia's
  * `#app[data-page]` `.component` or Next.js `#__NEXT_DATA__` `.page`, else null.
  *
- * Options (browser): set `window.__qaCrawlOptions = { denyPatterns: [...] }` in an earlier
- * evaluate call (the config's `crawlDenyPatterns`, regex strings, case-insensitive; an invalid
- * regex falls back to a plain substring match). `origin` defaults to `location.origin`.
+ * Options (browser): set `window.__qaCrawlOptions = {"denyPatterns": [...]}` (a strict JSON object,
+ * the only shape the block hook admits) in an earlier evaluate call (the config's
+ * `crawlDenyPatterns`, regex strings, case-insensitive; an invalid regex falls back to a plain substring match). `origin` defaults to `location.origin`.
  *
  * UNSAFE rules (checked first — unsafe always wins over safe):
  *   - any of the element's names (accessible name, aria-label, aria-labelledby text, visible text,

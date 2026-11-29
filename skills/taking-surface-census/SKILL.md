@@ -110,8 +110,11 @@ Crawl personas **one at a time** (sequential, ADR-0003). For each persona:
 ### Step 3 — Breadth-first visit loop
 
 Keep a FIFO queue of `{url, depth}` and a visited set keyed by the URL without its fragment.
-Before the first injection, set the options once per document:
-`browser_evaluate` → `window.__qaCrawlOptions = { denyPatterns: <crawlDenyPatterns> }`.
+Before the first injection, set the options once per document with a call that holds nothing
+but the assignment of a strict JSON object (double-quoted keys and strings):
+`browser_evaluate` → `() => { window.__qaCrawlOptions = {"denyPatterns": <crawlDenyPatterns as a JSON array>}; }`.
+The block hook admits exactly this shape; a JS object literal (`{ denyPatterns: [...] }`), a
+computed value or any other statement in the same call is denied as a write.
 
 For each dequeued entry, while `visits.length < census.maxVisits`:
 
@@ -201,8 +204,10 @@ A dialog the crawl opened is **always** closed without its primary action:
   harmless" — a false `safe` is a destroyed record on someone's environment.
 - Never call `browser_type`, `browser_fill_form`, `browser_select_option` or `browser_file_upload`
   during a crawl. Never submit a form, including GET search forms.
-- `browser_evaluate` is used only to inject the three read-only scripts and set
-  `window.__qaCrawlOptions`; never to click, type or call `fetch`.
+- `browser_evaluate` is used only to inject the three read-only scripts verbatim and set
+  `window.__qaCrawlOptions` in the JSON shape above; never to click, type or call `fetch`. The
+  block hook allows each script only when it is the shipped file unchanged (whitespace aside);
+  an edited copy, or a script with code added, is denied.
 - No journal events, no verdicts, no `record-evidence.sh` — the crawl runs outside a run.
 
 ## Bundled Scripts

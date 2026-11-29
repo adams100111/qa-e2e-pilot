@@ -48,60 +48,115 @@ const MUTATION_RE = new RegExp([
   String.raw`setState\(`
 ].join('|'), 'i');
 
-// --- the engine's OWN observe round: a content-addressed allowance ----------
+// --- the engine's OWN read-only payloads: a content-addressed allowance ------
 // observe.js (this directory) is the sanctioned read-only observe payload
-// (ADR-0006). It is not a write in the sense this classifier exists for — it
-// never changes the app's persisted/server state or the DOM the user acts on —
-// but it DOES install instrumentation that is syntactically a global write:
-// `window.__qaObserveInstalled = true`, `window.__qaObserve = ...`, and a
+// (ADR-0006); crawl-safety.js and form-inventory.js are the census crawl's
+// read-only payloads (ADR-0030). None changes the app's persisted/server state
+// or the DOM the user acts on, but observe.js and crawl-safety.js DO write
+// engine-owned globals that are syntactically a global write:
+// `window.__qaObserveInstalled = true`, `window.__qaObserve = ...`, a
 // PASS-THROUGH wrapper `window.fetch = function (...) { return of.apply(...) }`
-// (plus console/XHR wrappers the regex never matched). A regex cannot tell a
-// pass-through fetch wrapper from a response-FORGING one
+// (observe.js), and `window.__qaRouteMatch = ...` (crawl-safety.js). A regex
+// cannot tell a pass-through fetch wrapper from a response-FORGING one
 // (`window.fetch = () => Promise.resolve(new Response(...))` — which must stay
-// a mutation), so no precise, spoof-proof regex carve-out exists for it.
+// a mutation), so no precise, spoof-proof regex carve-out exists for them.
 //
-// Instead the allowance is CONTENT-ADDRESSED: the shipped observe.js source is
-// read from disk (never a hard-coded name, marker, or hash that could drift or
-// be spoofed), and every occurrence of it inside a payload — compared with all
+// Instead the allowance is CONTENT-ADDRESSED: each shipped source is read from
+// disk (never a hard-coded name, marker, or hash that could drift or be
+// spoofed), and every occurrence of it inside a payload — compared with all
 // whitespace removed, so the harness wrapper `() => { ... }` or re-indentation
 // does not matter — is EXCISED before the regex runs on what remains. So:
-//   - the verbatim observe round (bare, wrapped, re-indented) -> not mutating;
-//   - observe.js with ANY non-whitespace edit (e.g. a tampered fetch wrapper)
+//   - a verbatim payload (bare, wrapped, re-indented) -> not mutating;
+//   - a copy with ANY non-whitespace edit (e.g. a tampered fetch wrapper)
 //     does not match -> classified in full -> `window.fetch =` -> mutating;
-//   - observe.js PLUS extra code -> the extra code is still classified;
+//   - a shipped payload PLUS extra code -> the extra code is still classified;
 //   - a payload that merely names observe / __qaObserve -> no allowance.
 // Whitespace-insensitivity cannot smuggle behaviour in: removing or adding
-// whitespace between observe.js's own tokens can only break it or change
-// literal spacing, never introduce a new operation.
-// If observe.js cannot be read, there is NO allowance (fail-closed to the
-// plain classifier — the hook's own fail-open contract is unaffected).
-let OBSERVE_NORM = null;
-try {
-  const raw = fs.readFileSync(path.join(__dirname, 'observe.js'), 'utf8');
-  const n = raw.replace(/\s+/g, '');
-  if (n.length > 200) OBSERVE_NORM = n; // never allow-list a truncated/empty file
-} catch (e) { OBSERVE_NORM = null; }
+// whitespace between a source's own tokens can only break it or change
+// literal spacing, never introduce a new operation. An excised span becomes
+// EXCISED (a NUL, never whitespace and never in a source), so two fragments
+// of a shipped source split around another one cannot rejoin into a match.
+// A source that cannot be read gets NO allowance (fail-closed to the plain
+// classifier — the hook's own fail-open contract is unaffected).
+const EXCISED = '\u0000';
+const SHIPPED_PAYLOADS = [
+  path.join(__dirname, 'observe.js'),
+  path.join(__dirname, '..', '..', 'taking-surface-census', 'scripts', 'crawl-safety.js'),
+  path.join(__dirname, '..', '..', 'taking-surface-census', 'scripts', 'form-inventory.js')
+];
+const SHIPPED_NORMS = SHIPPED_PAYLOADS.map(function (p) {
+  try {
+    const n = fs.readFileSync(p, 'utf8').replace(/\s+/g, '');
+    return n.length > 200 ? n : null; // never allow-list a truncated/empty file
+  } catch (e) { return null; }
+}).filter(Boolean);
 
-// Remove every whitespace-insensitive occurrence of the shipped observe.js
-// source from `s`, returning the remainder (each excised span -> "\n").
-function exciseObserve(s) {
-  if (!OBSERVE_NORM || s.length < OBSERVE_NORM.length) return s;
+// Remove every whitespace-insensitive occurrence of `norm` from `s`.
+function exciseNorm(s, norm) {
   for (;;) {
+    if (s.length < norm.length) return s;
     const chars = []; const map = [];
     for (let i = 0; i < s.length; i++) {
       if (!/\s/.test(s[i])) { chars.push(s[i]); map.push(i); }
     }
-    const at = chars.join('').indexOf(OBSERVE_NORM);
+    const at = chars.join('').indexOf(norm);
     if (at < 0) return s;
-    const start = map[at], end = map[at + OBSERVE_NORM.length - 1] + 1;
-    s = s.slice(0, start) + '\n' + s.slice(end);
+    const start = map[at], end = map[at + norm.length - 1] + 1;
+    s = s.slice(0, start) + EXCISED + s.slice(end);
   }
+}
+
+// --- the census options: one sanctioned shape ------------------------------
+// taking-surface-census sets `window.__qaCrawlOptions = {...}` before injecting
+// crawl-safety.js. The ONLY form excised is that global assigned a strict JSON
+// object literal: JSON.parse must accept the exact span, so the value is data
+// and cannot call, read or write anything. Anything else in the payload is
+// still classified; a JS (non-JSON) object, a compound assignment, a call in
+// the value, anything chained after the literal (`{...}.constructor`) or a
+// write elsewhere is not excised and stays a mutation.
+const CRAWL_OPTIONS_RE = /(?<![\w$.])window\.__qaCrawlOptions\s*=(?!=)\s*(?=\{)/g;
+
+// End index (exclusive) of the balanced {...} starting at s[i], or -1.
+// Tracks double-quoted strings only: JSON has no other string form.
+function objectEnd(s, i) {
+  let depth = 0, inStr = false;
+  for (let j = i; j < s.length; j++) {
+    const ch = s[j];
+    if (inStr) {
+      if (ch === '\\') j++;
+      else if (ch === '"') inStr = false;
+    } else if (ch === '"') inStr = true;
+    else if (ch === '{' || ch === '[') depth++;
+    else if (ch === '}' || ch === ']') { depth--; if (depth === 0) return j + 1; }
+  }
+  return -1;
+}
+
+function exciseCrawlOptions(s) {
+  let out = '', last = 0, m;
+  CRAWL_OPTIONS_RE.lastIndex = 0;
+  while ((m = CRAWL_OPTIONS_RE.exec(s)) !== null) {
+    const valueAt = m.index + m[0].length;
+    const end = objectEnd(s, valueAt);
+    if (end < 0) continue;
+    if (!/^\s*(?:[;})]|$)/.test(s.slice(end))) continue; // the statement ends at the literal
+    try { JSON.parse(s.slice(valueAt, end)); } catch (e) { continue; }
+    out += s.slice(last, m.index) + EXCISED;
+    last = end;
+    CRAWL_OPTIONS_RE.lastIndex = end;
+  }
+  return out + s.slice(last);
+}
+
+function exciseShipped(s) {
+  for (const norm of SHIPPED_NORMS) s = exciseNorm(s, norm);
+  return exciseCrawlOptions(s);
 }
 
 // True iff a raw JS snippet writes state. Used BOTH for full session.md code
 // AND for a bare action-trace evaluate `payload` (which has no `page.evaluate(`
 // wrapper) — so a payload is judged by what it does, not by its wrapper.
-function mutates(src) { return MUTATION_RE.test(exciseObserve(String(src || ''))); }
+function mutates(src) { return MUTATION_RE.test(exciseShipped(String(src || ''))); }
 
 // Decode the body of a single- or double-quoted JS string literal.
 function decodeJsString(body) {

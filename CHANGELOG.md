@@ -8,6 +8,25 @@ and **qa-kit** (the step-gated process shell). Releases are git tags `{plugin-na
 
 ## qa-e2e-pilot (engine)
 
+### v0.12.4 — 2026-11-29 · "The census can run"
+
+**Fixed**
+
+- **The block hook denied the census crawl's own payloads**, so `taking-surface-census` could not
+  run at all. `mutates()` in `skills/driving-browser-qa/scripts/parse-session-log.js` read
+  `crawl-safety.js` as a write (its `window.__qaRouteMatch = ...` side effect matches the
+  `window.<name> = ...` rule), and it read the options call the census skill runs first,
+  `window.__qaCrawlOptions = {...}`, the same way. Only `observe.js` had an allowance.
+  - The content-addressed allowance now covers `crawl-safety.js` and `form-inventory.js` as well
+    as `observe.js`: each shipped source is excised only where it appears verbatim (whitespace
+    aside). An edited copy, or a script with code added, is still classified and denied. An excised
+    span is replaced with a marker that is not whitespace, so pieces of a script split around
+    another one cannot rejoin into a match.
+  - The census options have one sanctioned shape: `window.__qaCrawlOptions` assigned a strict JSON
+    object literal, ending the statement. A JS object literal, a computed value, code chained after
+    the literal or any other write in the same call is still denied. The census skill now shows the
+    JSON form.
+
 ### v0.12.3 — 2026-11-10 · "Read the dashboard like a person"
 
 **Changed**
