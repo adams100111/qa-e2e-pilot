@@ -14,6 +14,7 @@ named by `tokenEnv` (default `CLICKUP_API_TOKEN`).
 """
 from __future__ import annotations
 
+import io
 import json
 import os
 import re
@@ -25,6 +26,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
+from trackers import manual
 from trackers.clickup_api import ApiError, HttpTransport, Transport, token_env_name, token_from_env
 from trackers.core import (CONFIG_REL, ConfigError, RunError, WordingError, case_index, case_results,
                            content_hash, enabled_specs, fingerprint, norm, outbound, same_status, status_name,
@@ -856,31 +858,40 @@ class _Init(_Sync):
         super().__init__(ctx, Folder(lists=lists, tasks=[]))
         self.tr = tr
         self.manual = 0
-        self.pending: List[Tuple[str, str]] = []
+        self.pending: List[Tuple[str, str, Tuple[str, str, str]]] = []
         self.found_lists: Dict[str, str] = {}
         self.found_fields: Dict[str, str] = {}
+        self.folder_name = r.get("name")
+        self.items: List[dict] = []  # one per MANUAL line, for --manual-json
+        self.present: List[dict] = []  # each needed field the read found, with its type checked
+        self.pending_views: List[dict] = []
 
     def say(self, line: str) -> None:
         self.log.out.write(line + "\n")
 
-    def need_manual(self, list_name: str, what: str) -> None:
+    def need_manual(self, list_name: str, what: str, kind: str, name: str, how: str = "") -> None:
         """Collected and printed by flush_manual, so a step missing from several lists is one
         folder-level step (ClickUp fields and statuses added on the folder reach every list)."""
-        self.pending.append((list_name, what))
+        self.pending.append((list_name, what, (kind, name, how)))
 
     def flush_manual(self) -> None:
         lists_per: Dict[str, List[str]] = {}
-        for list_name, what in self.pending:
+        for list_name, what, _ in self.pending:
             lists_per.setdefault(what, []).append(list_name)
         done = set()
-        for list_name, what in self.pending:
+        ws = str((self.cfg.get("ids") or {}).get("workspace") or "")
+        for list_name, what, (kind, name, how) in self.pending:
             if len(lists_per[what]) > 1:
                 if what in done:
                     continue
                 done.add(what)
                 line = f"In the folder: {what}. Add it at folder level so every list gets it."
+                self.items.append(manual.item(line, kind, name, lists=lists_per[what], how=how, workspace=ws))
             else:
                 line = f'In list "{list_name}": {what}'
+                lid = self.lists.get(list_name, "")
+                self.items.append(manual.item(line, kind, name, list_name=list_name,
+                                              list_id=lid if _real(lid) else None, how=how, workspace=ws))
             self.manual += 1
             self.log.counts["manual"] = self.manual
             self.say(f"MANUAL\t{self.manual}. {line}")
@@ -897,26 +908,28 @@ class _Init(_Sync):
         if exists:
             self.found_lists[name] = lid
         # fields: GET /v2/list/{id}/field; a list that does not exist yet has none
-        have: Dict[str, str] = {}
+        have: Dict[str, dict] = {}
         if exists:
             for f in self.tr.request("GET", f"/v2/list/{lid}/field").get("fields") or []:
-                have.setdefault(norm(f.get("name")), str(f["id"]))
+                have.setdefault(norm(f.get("name")), f)
         ids: Dict[str, str] = {}
         for fname, how in fields:
-            fid = have.get(norm(fname))
-            if fid:
+            how = how.replace('the "Bugs" list', f'the "{self.bugs_list}" list')
+            f = have.get(norm(fname))
+            if f:
+                fid = str(f["id"])
                 ids[fname] = fid
                 self.found_fields[field_key(name, fname)] = fid
+                self.present.append(manual.field_check(f, how, list_name=name, name=fname))
             else:
-                how = how.replace('the "Bugs" list', f'the "{self.bugs_list}" list')
-                self.need_manual(name, f'add custom field "{fname}" ({how})')
+                self.need_manual(name, f'add custom field "{fname}" ({how})', "field", fname, how)
         # statuses: only checked on a list that exists
         if exists and name not in (self.runs_list, self.guide_list):
             want = self.cfg["statuses"]["bug" if name == self.bugs_list else "case"]
             live = {norm(st) for st in self.list_statuses(lid)}
             for st in want:
                 if norm(st) not in live:
-                    self.need_manual(name, f'add status "{st}"')
+                    self.need_manual(name, f'add status "{st}"', "status", st)
         # views: looked up by name in freshly read state
         existing = set()
         if exists:
@@ -929,6 +942,7 @@ class _Init(_Sync):
                 fid = ids.get(grouping[1])
                 if not fid:
                     self.say(f"pending\t{name}: {vname} (needs field {grouping[1]})")
+                    self.pending_views.append({"list": name, "view": vname, "needsField": grouping[1]})
                     continue
                 body["grouping"] = {"field": f"cf_{fid}", "dir": 1, "collapsed": [], "ignore": False}
             elif grouping:
@@ -959,7 +973,11 @@ def _any_spec_enabled(cfg) -> bool:
 
 def init(ctx) -> None:
     """Build the folder structure (lists, views), check fields and statuses, print the manual
-    click steps, and write the ids found back into docs/agents/qa-tracker.json (only --apply)."""
+    click steps, and write the ids found back into docs/agents/qa-tracker.json (only --apply).
+    With `--manual-json` (a dry run) the steps are printed as one JSON object instead."""
+    if _arg(ctx, "manual_json", False):
+        _init_manual_json(ctx)
+        return
     s = _Init(ctx)
     with _keep_cache(ctx):
         try:
@@ -975,6 +993,27 @@ def init(ctx) -> None:
                 s.log.counts["manual"] = s.manual
                 s.say(f"MANUAL\t{s.manual}. {step}")
 
+
+def _init_manual_json(ctx) -> None:
+    """`init --manual-json`: the same reads as a dry `init`, printed as `manual.plan` JSON. The
+    action lines are dropped; the items carry the MANUAL lines' text and order."""
+    out, ctx.log.out = ctx.log.out, io.StringIO()
+    try:
+        s = _Init(ctx)
+        with _keep_cache(ctx):
+            s.run()
+            s.flush_manual()
+            items, present = s.items, s.present
+            if _any_spec_enabled(ctx.cfg):
+                from trackers import clickup_spec  # lazy, as in init
+                folder_items, folder_present = clickup_spec.report_folder_items(ctx)
+                items, present = items + folder_items, present + folder_present
+    finally:
+        ctx.log.out = out
+    ws, _, folder_id = _ids(ctx)
+    plan = manual.plan("init", items, present, workspace=ws, folder_id=folder_id,
+                       folder_name=s.folder_name, pending_views=s.pending_views, counts=dict(ctx.log.counts))
+    out.write(json.dumps(plan, ensure_ascii=False, sort_keys=True) + "\n")
 
 # ---------------------------------------------------------------- runs, results, bugs, retest
 

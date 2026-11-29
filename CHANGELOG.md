@@ -660,6 +660,27 @@ The headline release: the engine now tells the truth about its own accuracy.
 
 ## qa-kit (process shell)
 
+### v0.6.0 — 2026-11-29 · "Let it do the ClickUp clicks"
+
+Needs engine `~0.12.0`, unchanged. Design in ADR-0036.
+
+**Added**
+
+- **The ClickUp clicks, in a browser you can see.** The custom fields and statuses the ClickUp API
+  cannot create no longer have to be clicked by hand. After `init` or `spec-init` lists them,
+  `/qa-tracker` offers to do them: it opens ClickUp with the Playwright browser tools, you sign in
+  yourself (it never sees or types your password or two-factor code), and it adds one field or status
+  at a time, checking each through the API. It adds only what the plan names, on the folder and lists
+  the plan names, and never deletes, renames or edits anything. It stops at the first step it cannot
+  finish and prints the rest as the usual click list, then runs `init --apply` to read the ids back
+  and make the views that were waiting. `/qa-tracker --clicks [--spec <target>]` runs it on its own to
+  finish or resume. It needs a visible browser on your own screen and says so when the browser is
+  headless or remote. Renders on every harness.
+- **`init --manual-json` and `spec-init --manual-json`** print the click steps as one JSON object:
+  each step with its list name and id, kind (field or status), field type and options, plus each
+  needed field ClickUp already has with its type and options checked, and the views waiting for a
+  field. A read: it refuses `--apply`. The text output is unchanged.
+
 ### v0.5.0 — 2026-11-27 · "Follow the QA in ClickUp, or let it run itself"
 
 Needs engine `~0.12.0`, unchanged. Design in ADR-0034 and ADR-0035.

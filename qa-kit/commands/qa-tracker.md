@@ -1,13 +1,15 @@
 ---
 description: Pick where test cases, runs and bugs live (local files, GitHub or ClickUp) and write the project's QA tracker rules and config.
-argument-hint: "[--reconfigure | --global | --spec <target>]"
+argument-hint: "[--reconfigure | --global | --spec <target> | --clicks [--spec <target>]]"
 disable-model-invocation: false
 ---
 
 Set up the QA tracker for this project. You ask a few questions, then write two files: rules a
 person can read (`docs/agents/qa-tracker.md`) and config the scripts read
 (`docs/agents/qa-tracker.json`). Full input: `$ARGUMENTS`. With `--reconfigure`, show the current
-answers first and change only what the user changes.
+answers first and change only what the user changes. With `--clicks`, do only "The clicks, in a
+browser" below (for the project folder, or with `--spec <target>` for that spec), then stop: it
+finishes or resumes the clicks an earlier setup left.
 
 This is a conversation, not a script. Explore, say what you found, ask one question at a time, then
 write. Never write a file before the user has seen what goes into it.
@@ -42,7 +44,9 @@ bash "${CLAUDE_PLUGIN_ROOT}/scripts/tracker.sh" spec-init --spec <target>
 ```
 The dry run changes nothing. It reads that folder or list through the tracker's own transport and
 fails with a one-line error when the id is wrong: then remove the saved id and ask again. Do not check
-the id any other way. Run it again with `--apply` only after the person says yes. Under
+the id any other way. When it prints `MANUAL` lines (statuses or fields the QA folder still lacks),
+offer "The clicks, in a browser" below for this spec, then run the dry build again. Run it again with
+`--apply` only after the person says yes. Under
 `autonomousSetup` ask nothing: an enabled spec is built, a spec that is not enabled is left alone.
 Then stop.
 
@@ -144,8 +148,77 @@ bash ${CLAUDE_PLUGIN_ROOT}/scripts/tracker.sh init
 
 Show the user the output: what it would create, and the numbered list of clicks for the parts the
 ClickUp API cannot create (custom fields, list-specific statuses). Run
-`bash ${CLAUDE_PLUGIN_ROOT}/scripts/tracker.sh init --apply` only after the user says yes. Then tell the
-user to do the listed clicks by hand and re-run `init`, which reads the ids back into the config.
+`bash ${CLAUDE_PLUGIN_ROOT}/scripts/tracker.sh init --apply` only after the user says yes. When it printed
+`MANUAL` lines, offer "The clicks, in a browser" below. If the person says no, tell them to do the
+listed clicks by hand and run `init --apply` again, which reads the ids back into the config.
+
+## The clicks, in a browser
+
+This does the `MANUAL` steps for the person in a browser they can see, one at a time, and checks
+each one through the ClickUp API.
+It uses the Playwright browser tools (`mcp__plugin_playwright_playwright__browser_*`).
+It needs a visible browser on the person's own screen, because the person signs in there
+themselves. Say so when you offer it.
+
+Under `autonomousSetup`, do not offer it: nobody is there to sign in. Print the click list instead.
+
+Rules for the whole step:
+- Never read, type, paste or store the person's ClickUp password, two-factor code or any sign-in
+  detail. Never fill a field on a sign-in, two-factor or single sign-on page, and take no snapshot or
+  screenshot while one is open. Never save the browser's session, cookies or storage.
+- Never delete, rename, archive, move or edit anything that exists in ClickUp. Only add the fields
+  and statuses the plan names, with exactly its names, types and options. If a dialog would remove
+  or rename a status or a field, cancel it and stop.
+- Open only the folder and the lists the plan names, by their `url`. Never open the settings of any
+  other list, folder or space.
+- Find every control from a fresh `browser_snapshot`, by its role and label, never by coordinates.
+  Take a new snapshot after every action.
+
+1. **Read the plan.** It is a read and changes nothing:
+   ```
+   bash "${CLAUDE_PLUGIN_ROOT}/scripts/tracker.sh" init --manual-json
+   ```
+   For a spec: `bash "${CLAUDE_PLUGIN_ROOT}/scripts/tracker.sh" spec-init --spec <target> --manual-json`.
+   It prints one JSON object. `items` holds the steps in the order of the `MANUAL` lines. Each has
+   `n`, `key`, `text` (the `MANUAL` line), `scope` (`list` or `folder`), `list` (`name`, `id`,
+   `url`; empty for the folder), `kind` (`field` or `status`), `action`, `name`, and for a field
+   `fieldType`, `options` and `relatedList`. `folder.url` opens the folder. `present` holds each
+   field ClickUp already has, with `ok: false` when its type or an option is wrong. No items and
+   every `present` entry `ok`: go to step 6.
+2. **Offer.** Say: "I can do these <N> clicks for you in a browser you can see. You sign in to
+   ClickUp yourself; I never see or type your password." If the person says no, print the `MANUAL`
+   lines and stop.
+3. **Check the browser is visible.** Open `https://app.clickup.com`. Run `browser_evaluate` with
+   `() => navigator.userAgent`: `HeadlessChrome` in the answer means a headless browser. Then ask
+   "Do you see a browser window with ClickUp open?" Headless, or a no, means the browser server
+   was started with `--headless`, or it runs on another machine (this session runs over SSH, in a
+   container or in the cloud, or the server attaches to a remote browser through `--cdp-endpoint`).
+   Then stop: say which, print the `MANUAL` lines, and say what fixes it (run the browser server on
+   the person's own machine without `--headless`).
+4. **Sign in.** Ask the person to sign in in that window, two-factor step included, and to tell you
+   when they are done. Wait for them. Then take one snapshot: the workspace sidebar must show. A
+   sign-in page means they are not done: ask again.
+5. **One item at a time, in order.**
+   1. Read the plan again. When the item's `key` is no longer in `items`, it is done: go to the next.
+   2. When `action` is not `add`, or a list item has no `list.id`, stop: a person decides it.
+   3. Open `list.url` (scope `list`) or `folder.url` (scope `folder`). A folder item goes on the
+      folder, so every list in it gets it.
+   4. A field: open the custom field settings of that list or folder, create a field of type
+      `fieldType` named `name`, add each of `options` in order (drop down, labels), and for a
+      relationship pick the list `relatedList` names, or any task when it is empty. A status: open
+      the status settings of that list or folder and add a status named `name`. When ClickUp asks to
+      give the list statuses of its own, accept: it copies the current ones. Check that every status
+      that was there is still there, then save.
+   5. Read the plan again. The item is done when its `key` is gone from `items` and, for a field,
+      its entry in `present` has `ok: true`.
+   6. When 3, 4 or 5 does not work, stop at once. Do not try other controls to get around it.
+
+   When you stop, say at which step and why, then print every item not done yet as the old click
+   list (`MANUAL\t<n>. <text>`), and tell the person to do those by hand. Then go to step 6.
+6. **Finish.** Run `init --apply` (or `spec-init --spec <target>` dry, then with `--apply`): it
+   reads the new ids back into the config and makes the views that were waiting for a field. When this
+   runs from "6. ClickUp only" above, the person's yes to `--apply` covers it; with `--clicks`, ask first. Say
+   which items were done and which are left.
 
 ## 7. Finish
 

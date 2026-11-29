@@ -15,7 +15,7 @@ import urllib.parse
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-from trackers import cards, clickup, wording
+from trackers import cards, clickup, manual, wording
 from trackers.clickup_api import ApiError, Transport
 from trackers.core import CONFIG_REL, ConfigError, WordingError, norm, same_status
 
@@ -116,30 +116,41 @@ def folder_field_key(name: str) -> str:
     return f"folder:{name}"
 
 
-def check_folder(ctx, tr: Transport) -> Tuple[List[str], Dict[str, str], dict]:
+def folder_items(ctx, tr: Transport) -> Tuple[List[dict], Dict[str, str], dict, List[dict]]:
     """Read the QA folder's statuses and custom fields. Returns the click steps for what is
-    missing, the field ids found (by config key) and the folder as ClickUp returned it."""
-    _, space, folder_id = clickup._ids(ctx)
+    missing (`manual.item`s), the field ids found (by config key), the folder as ClickUp returned
+    it, and the fields found with their type checked (`manual.field_check`)."""
+    ws, space, folder_id = clickup._ids(ctx)
     folder = tr.request("GET", f"/v2/folder/{folder_id}")
     live = [s.get("status") for s in folder.get("statuses") or []]
     if not live and space:  # a folder with no statuses of its own shows the space's
         live = [s.get("status") for s in tr.request("GET", f"/v2/space/{space}").get("statuses") or []]
-    steps = [f'In the folder: add status "{st}". {EVERY_LIST}'
+    items = [manual.item(f'In the folder: add status "{st}". {EVERY_LIST}', "status", st, workspace=ws)
              for st in ctx.cfg["statuses"]["case"] if not any(same_status(st, x) for x in live)]
     have = {}
     for f in tr.request("GET", f"/v2/folder/{folder_id}/field").get("fields") or []:
         have.setdefault(norm(f.get("name")), f)
     found: Dict[str, str] = {}
+    present: List[dict] = []
     for name, how, types in FOLDER_FIELDS:
         f = have.get(norm(name))
         if f is None:
-            steps.append(f'In the folder: add custom field "{name}" ({how}). {EVERY_LIST}')
+            items.append(manual.item(f'In the folder: add custom field "{name}" ({how}). {EVERY_LIST}',
+                                     "field", name, how=how, workspace=ws))
         elif f.get("type") and f["type"] not in types:
-            steps.append(f'In the folder: custom field "{name}" must be {how} '
-                         f'(it is {str(f["type"]).replace("_", " ")} now).')
+            items.append(manual.item(f'In the folder: custom field "{name}" must be {how} '
+                                     f'(it is {str(f["type"]).replace("_", " ")} now).',
+                                     "field", name, how=how, action="change-type", workspace=ws))
         else:
             found[folder_field_key(name)] = str(f["id"])
-    return steps, found, folder
+            present.append(manual.field_check(f, how, list_name=None, name=name))
+    return items, found, folder, present
+
+
+def check_folder(ctx, tr: Transport) -> Tuple[List[str], Dict[str, str], dict]:
+    """`folder_items` as the click steps' text, the field ids found and the folder."""
+    items, found, folder, _ = folder_items(ctx, tr)
+    return [i["text"] for i in items], found, folder
 
 
 def report_folder_fields(ctx) -> List[str]:
@@ -149,6 +160,13 @@ def report_folder_fields(ctx) -> List[str]:
     if ctx.log.apply and found:
         save_spec(ctx, None, {}, found)
     return steps
+
+
+def report_folder_items(ctx) -> Tuple[List[dict], List[dict]]:
+    """`report_folder_fields` for `--manual-json` (a dry run: nothing is saved): the items and the
+    fields found."""
+    items, _, _, present = folder_items(ctx, clickup.transport_for(ctx))
+    return items, present
 
 
 # ---------------------------------------------------------------- the config file
@@ -413,6 +431,13 @@ def spec_init(ctx) -> None:
     Doc and save their ids under `specs.<target>`. Missing statuses or fields stop it (rc 1) with
     the click steps, before anything is written."""
     tr = clickup.transport_for(ctx)
+    if getattr(ctx.args, "manual_json", False):
+        items, _, folder, present = folder_items(ctx, tr)
+        ws, _, folder_id = clickup._ids(ctx)
+        ctx.log.out.write(json.dumps(manual.plan(
+            "spec-init", items, present, workspace=ws, folder_id=folder_id, folder_name=folder.get("name"),
+            pending_views=[], counts={}, target=ctx.args.spec), ensure_ascii=False, sort_keys=True) + "\n")
+        return
     steps, found, folder = check_folder(ctx, tr)
     if steps:
         for i, step in enumerate(steps, 1):

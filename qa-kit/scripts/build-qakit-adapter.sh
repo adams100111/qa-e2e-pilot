@@ -10,6 +10,8 @@
 #                           the profile's subagentDispatch is true, the unavailable banner elsewhere; substituted AFTER the skill and engine-run tokens
 #                           ({{SKILL_REF:<name>}}, {{ENGINE_RUN}}), so the string must not contain them, and BEFORE
 #                           {{PLUGIN_ROOT}}, so it may carry that one)
+#   {{BROWSER_TOOLS}}    -> the profile's browserTools string (literal replace)   (/qa-tracker: the Playwright browser tools by
+#                           this harness's tool names; every harness has them through the engine's Playwright MCP server)
 #   {{PERSONA_BODY}}     -> qa-kit/core/persona-body.md (agent manifest only)
 # Bare /qa-<step> command refs are intentionally NOT tokenized (they read fine on every harness).
 # NEVER modifies the engine. Output qa-kit/dist/<h>/ is git-ignored.
@@ -37,6 +39,7 @@ data = data.replace("{{ENGINE_RUN}}", prof["engineRun"])
 data = data.replace("{{SECOND_LOOK}}", prof["secondLook"])
 data = data.replace("{{PLUGIN_ROOT}}", prof["pluginRoot"])
 data = data.replace("{{SKILL_REF_GENERIC}}", prof["skillRefGeneric"])
+data = data.replace("{{BROWSER_TOOLS}}", prof["browserTools"])
 pbf = os.environ.get("PERSONA_BODY_FILE")
 if pbf:
     data = data.replace("{{PERSONA_BODY}}", open(pbf).read().rstrip("\n"))

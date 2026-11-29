@@ -36,6 +36,7 @@ SPEC_BACKEND = "clickup"
 NO_BACKEND_VERBS = ("lint",)  # reads local files only: no backend, no token
 NO_SUMMARY_VERBS = ("spec-status",)  # the handler's own JSON line is all of stdout: no summary line
 SPEC_OPTIONAL_CATALOG = ("push-bug", "update-retest")  # run without a catalog when --spec is given
+MANUAL_JSON_VERBS = ("init", "spec-init")  # --manual-json: the click steps as one JSON object
 _SPEC_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*\Z")
 
 
@@ -64,6 +65,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--retest", action="store_true", help="sync-run: reuse the spec's newest list")
     p.add_argument("--file", metavar="PATH", help="spec-note: the file holding the note's text")
     p.add_argument("--blocked", action="store_true", help="spec-note: also mark the run blocked")
+    p.add_argument("--manual-json", action="store_true",
+                   help="init, spec-init: print the click steps the API cannot do as one JSON object (a read)")
     return p
 
 
@@ -125,12 +128,13 @@ def _spec_verb(args, project: Path, cfg) -> int:
     """
     log = core.ActionLog(apply=args.apply)
     target, why = _spec_target(cfg, args.spec)
+    quiet = args.verb in NO_SUMMARY_VERBS or args.manual_json
     if why == "many":
         sys.stderr.write("error: name the spec with --spec\n")
         return 1
     settings = core.spec_settings(cfg, target) if target else None
     if settings is None or settings.get("enabled") is not True:
-        if args.verb in NO_SUMMARY_VERBS:
+        if quiet:
             # spec-status answers in its one JSON line here too (the journey audit parses it)
             sys.stdout.write(json.dumps({"setUp": False, "target": target}) + "\n")
             return 0
@@ -146,7 +150,7 @@ def _spec_verb(args, project: Path, cfg) -> int:
     args.spec = target
     ctx = Ctx(project=project, cfg=settings, catalog=None, log=log,
               cache=core.MapCache(project), args=args)
-    summary = args.verb not in NO_SUMMARY_VERBS
+    summary = not quiet
     try:
         handler(ctx)
     except core.ConfigError as exc:
@@ -179,6 +183,10 @@ def main(argv=None) -> int:
         return 2
     if args.run is not None and not _spec_name_ok(args.run):
         sys.stderr.write("error: --run must be a run name\n")  # used in a path, like --spec
+        return 2
+    if args.manual_json and (args.verb not in MANUAL_JSON_VERBS or args.apply):
+        sys.stderr.write(f"error: --manual-json is a read for {' and '.join(MANUAL_JSON_VERBS)}; "
+                         f"run it without --apply\n")
         return 2
     project = Path(args.project).resolve()
     try:
@@ -240,6 +248,9 @@ def main(argv=None) -> int:
         return 0
 
     backend_name = cfg["backend"]
+    if args.manual_json and backend_name != SPEC_BACKEND:
+        sys.stderr.write(f"{backend_name} does not support --manual-json (it has no click steps)\n")
+        return 2
     module = load_backend(backend_name)
     handler = getattr(module, args.verb.replace("-", "_"), None) if module else None
     if handler is None:
@@ -263,9 +274,11 @@ def main(argv=None) -> int:
         return 1
     except ApiError as exc:
         _api_error(exc, _token_env(cfg))
-        sys.stdout.write(ctx.log.summary() + "\n")
+        if not args.manual_json:
+            sys.stdout.write(ctx.log.summary() + "\n")
         return 1
-    sys.stdout.write(ctx.log.summary() + "\n")
+    if not args.manual_json:  # its JSON object is all of stdout
+        sys.stdout.write(ctx.log.summary() + "\n")
     return 0
 
 
