@@ -39,6 +39,10 @@
 # a write, while a tampered copy, or observe plus appended mutating code, is
 # still denied. Comparisons (`===`/`==`) are no longer mistaken for
 # assignments. See parse-session-log.js for the full rationale (0.8.1).
+# Since 0.12.4 the same allowance covers the census crawl's read-only payloads
+# (taking-surface-census/scripts/crawl-safety.js and form-inventory.js), and
+# the census options call `window.__qaCrawlOptions = <strict JSON object>` is
+# the one sanctioned options shape; anything else in that call is classified.
 #
 # CONTRACT (Claude PreToolUse): stdin JSON carries {tool_name, tool_input,
 # ...}. DENY = print `{hookSpecificOutput:{hookEventName:"PreToolUse",
