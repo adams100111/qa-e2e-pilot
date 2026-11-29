@@ -204,7 +204,8 @@ A dialog the crawl opened is **always** closed without its primary action:
   harmless" — a false `safe` is a destroyed record on someone's environment.
 - Never call `browser_type`, `browser_fill_form`, `browser_select_option` or `browser_file_upload`
   during a crawl. Never submit a form, including GET search forms.
-- `browser_evaluate` is used only to inject the three read-only scripts verbatim and set
+- `browser_evaluate` is used only to inject the three read-only scripts verbatim, each as the body
+  of a function (`() => { <file> }`; each script returns its result), and set
   `window.__qaCrawlOptions` in the JSON shape above; never to click, type or call `fetch`. The
   block hook allows each script only when it is the shipped file unchanged (whitespace aside);
   an edited copy, or a script with code added, is denied.

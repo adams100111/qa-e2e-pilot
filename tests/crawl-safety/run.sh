@@ -415,25 +415,25 @@ page_smoke() {
     const ctx={URL:URL,window:{location:{origin:"https://app.example.sa",pathname:"/"}},
       document:{querySelectorAll:function(){return [];},getElementById:function(id){return id==="app"?app:null;},
         querySelector:function(){return null;},documentElement:{}}};
-    vm.runInNewContext(src,ctx);
+    new Function("window","document","URL",src)(ctx.window,ctx.document,URL);
     process.stdout.write(String(ctx.window.__qaRouteMatch));
   ' "$SAFETY" 2>&1
 }
 check "route_match_from_inertia_and_next: in-page run publishes window.__qaRouteMatch" "$(page_smoke)" "page:Admin/Teams/Index"
 
-# --- injected as a browser_evaluate body, each script's completion value is its array ---
+# --- injected as a browser_evaluate body, `() => { <file> }`, each script RETURNS its array ---
 completion() {
   node -e '
     const fs=require("fs"),vm=require("vm");
     const src=fs.readFileSync(process.argv[1],"utf8");
     const ctx={URL:URL,window:{location:{origin:"https://app.example.sa",pathname:"/"}},
       document:{querySelectorAll:function(){return [];},getElementById:function(){return null;},documentElement:{}}};
-    const r=vm.runInNewContext(src,ctx);
+    const r=new Function("window","document","URL",src)(ctx.window,ctx.document,URL);
     process.stdout.write(Array.isArray(r)?"array":"NOT-ARRAY");
   ' "$1" 2>&1
 }
-check "crawl-safety.js source evaluates to an array in a page context" "$(completion "$SAFETY")" "array"
-check "form-inventory.js source evaluates to an array in a page context" "$(completion "$INVENTORY")" "array"
+check "crawl-safety.js as a function body returns an array in a page context" "$(completion "$SAFETY")" "array"
+check "form-inventory.js as a function body returns an array in a page context" "$(completion "$INVENTORY")" "array"
 
 echo
 echo "crawl-safety tests: PASS=$PASS FAIL=$FAIL"

@@ -114,11 +114,15 @@ function INVENTORY() {
 }
 
 // ===== Dual entry point =====
-typeof document !== 'undefined'
-  ? INVENTORY()
-  : (typeof module !== 'undefined' && module.exports &&
-     (module.exports = {
+// Browser: injected as the BODY of a browser_evaluate function, `() => { <this file> }` (as
+// observe.js); the return is the inventory array. Node: exports the pure cores.
+if (typeof document !== 'undefined') {
+  return INVENTORY();
+}
+if (typeof module !== 'undefined' && module.exports) {
+  module.exports = {
        inventoryForm: inventoryForm,
        inventoryField: inventoryField,
        INVENTORY: INVENTORY
-     }));
+     };
+}
