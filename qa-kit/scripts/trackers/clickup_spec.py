@@ -23,6 +23,7 @@ from trackers.clickup_api import ApiError
 from trackers.clickup_spec_setup import (FOLDER_FIELDS, KINDS, LETTERS, LIST_OUTSIDE, NOT_NESTED, OPEN,  # noqa: F401
                                          ROLE_OF, SUMMARY_ID, check_folder, check_id, folder_field_key, nested,
                                          parse_ref, ref, ref_key, reletter, remote_id, report_folder_fields,
+                                         report_folder_items,
                                          run_hash, save_spec, spec_init, spec_title)
 from trackers.core import ConfigError, WordingError, content_hash, norm, same_status, status_name
 

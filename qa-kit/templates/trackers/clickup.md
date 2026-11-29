@@ -8,8 +8,10 @@ the source of truth for cases.
 - The token comes from the environment variable `CLICKUP_API_TOKEN`. It is never written to a file.
 - The workspace, space and folder ids are in `docs/agents/qa-tracker.json`.
 - Some parts of the layout cannot be created through the ClickUp API: custom fields and
-  list-specific statuses. `tracker.sh init` prints a numbered click list with exact names. Do those
-  clicks by hand, then run `init` again so it reads the ids back into the config.
+  list-specific statuses. `tracker.sh init` prints a numbered click list with exact names.
+  `/qa-tracker --clicks` does them in a browser you can see after you sign in yourself, checks each
+  one through the API and stops at the first it cannot finish. Or do them by hand. Then run
+  `init --apply` again so it reads the ids back into the config.
 - When `guideAs` is `doc`, the guides live in the "QA Guide" doc in the folder's space, one page per
   guide file. Sign-off criteria stay as tasks in the guide list.
 
@@ -33,7 +35,8 @@ the source of truth for cases.
 Run them as `bash <qa-kit>/scripts/tracker.sh <verb>`. Each verb is a dry run until you add `--apply`.
 
 - `init`: builds the folder from the config: guide list or doc, one list per area, a Runs list, a
-  Bugs list. Prints the clicks it cannot do itself.
+  Bugs list. Prints the clicks it cannot do itself. `--manual-json` prints them as one JSON object
+  instead, with what the API read found, and changes nothing.
 - `push-plan`: sends the catalog to ClickUp. Creates missing cases and updates the ones whose content
   changed.
 - `pull-plan`: reads cases added in ClickUp and writes them as drafts to `.qa/tracker/pulled/`,

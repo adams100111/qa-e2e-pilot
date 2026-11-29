@@ -149,5 +149,18 @@ for h in pi codex opencode; do
   check "$h F4 no fresh-agent prompt" "$(grep -c 'You only read\.' "$f" 2>/dev/null || true)" "0"
 done
 
+# (l) /qa-tracker's browser step renders on every harness, naming that harness's browser tools by the
+# engine's toolPrefix, with the plan read and the safety rules in it
+for h in claude pi codex opencode; do
+  f="$D/$h/commands/qa-tracker.md"
+  prefix="$(python3 -c "import json,sys;print(json.load(open(sys.argv[1]))['harnesses'][sys.argv[2]]['toolPrefix'])" "$REPO/harness-profiles.json" "$h")"
+  grep -qF "\`${prefix}browser_*\`" "$f" 2>/dev/null; check "$h qa-tracker names its browser tools ($prefix)" "$?" "0"
+  grep -q '^## The clicks, in a browser$' "$f" 2>/dev/null; check "$h qa-tracker has the browser step" "$?" "0"
+  grep -Eq 'tracker\.sh"? init --manual-json$' "$f" 2>/dev/null; check "$h qa-tracker reads the plan" "$?" "0"
+  grep -qF 'Never read, type, paste or store the person' "$f" 2>/dev/null \
+    && grep -qF 'Never delete, rename, archive, move or edit anything that exists in ClickUp.' "$f" 2>/dev/null \
+    && grep -qF 'Open only the folder and the lists the plan names' "$f" 2>/dev/null; check "$h qa-tracker browser safety rules" "$?" "0"
+done
+
 echo "qakit-adapters: PASS=$pass FAIL=$fail"
 [ "$fail" -eq 0 ]

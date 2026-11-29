@@ -79,13 +79,33 @@ Three levels, nearest wins: the spec, then the project, then the machine.
 - **Project, once:** `/qa-tracker` chooses ClickUp, the workspace, space and QA folder, and writes
   `docs/agents/qa-tracker.{md,json}`. It prints the few clicks the ClickUp API cannot do (custom
   fields `Ref`, `Role`, `Needs a person's review`, `Build` and the statuses, added once at folder
-  level). Do them, then run `tracker.sh init` again.
+  level). `/qa-tracker` offers to do them for you in a browser you can see (below); otherwise do
+  them by hand, then run `tracker.sh init --apply` again.
 - **Spec:** `/qa-tracker --spec <target>` saves `specs.<target>.enabled: true` (or the id of a folder
   or list you paste), shows `tracker.sh spec-init --spec <target>` as a dry run, and builds it after
-  your yes. Settings shared by every spec go under `specDefaults`; a spec overrides them under
+  your yes. Clicks the QA folder still needs are offered in the browser too. Settings shared by every spec go under `specDefaults`; a spec overrides them under
   `specs.<target>`. Keys: `layout` (`subfolder` or `flat`), `listMode` (`fresh` or `reuse`),
   `evidence` (`standard`, `failures` or `none`), `evidenceCap`, `keepRuns`, `language`, `notify`,
   `reportUrl`, `tokenEnv`.
+
+### The clicks, in a browser
+
+The ClickUp API cannot add custom fields or list statuses. `/qa-tracker` offers to do those clicks
+after `init` or `spec-init` lists them, and `/qa-tracker --clicks [--spec <target>]` runs the step on
+its own to finish or resume them. It needs a browser window on your own screen: the agent opens
+ClickUp there with the Playwright browser tools, you sign in yourself (it never sees or types your
+password or two-factor code), and it adds one field or status at a time. It finds each control from a
+page snapshot, adds only what the plan names, on the folder and lists the plan names, and never
+deletes, renames or edits anything. After each click it reads the list or folder back through the API
+(`tracker.sh init --manual-json`) and goes on only when the click took. It stops at the first step it
+cannot finish and prints the rest as the usual click list. At the end `init --apply` reads the new
+ids into the config and makes the views that were waiting for a field. A headless browser, or one on
+another machine, cannot be signed in to: the step then says so and prints the click list.
+
+`--manual-json` prints the plan as one JSON object: `items` (one per `MANUAL` line, same order and
+text, with list name and id, `kind` `field` or `status`, field type and options), `present` (each
+needed field ClickUp has, with its type and options checked) and `pendingViews`. It is a read: it
+refuses `--apply`. The browser step renders on every harness, with that harness's browser tool names.
 
 ### What each command does once a spec is tracked
 
@@ -112,7 +132,7 @@ Run them as `bash qa-kit/scripts/tracker.sh <verb>`. Every verb is a dry run unt
 | Verb | Flags | Does |
 |---|---|---|
 | `lint` | `--spec` | Checks `tracker-cards.json` against the plan and the writing rules. No token. |
-| `spec-init` | `--spec` | Creates the subfolder and Overview doc, or binds a pasted folder or list. |
+| `spec-init` | `--spec`, `--manual-json` | Creates the subfolder and Overview doc, or binds a pasted folder or list. `--manual-json` prints the folder's missing clicks as JSON. |
 | `push-scenarios` | `--spec` | Writes the scenario tickets and check subtasks. |
 | `sync-run` | `--spec`, `--run`, `--retest` | Moves each ticket to its result's status and attaches evidence. `--retest` reuses the newest list. |
 | `push-docs` | `--spec`, `--run` | Writes the Overview, Scenarios and Results pages and the project Doc. |
@@ -122,7 +142,7 @@ Run them as `bash qa-kit/scripts/tracker.sh <verb>`. Every verb is a dry run unt
 
 Without `--spec` a spec verb uses the only enabled spec, and stops with an error when it cannot
 tell which. The catalog verbs (`init`, `push-plan`, `pull-plan`, `push-run`, `push-results`,
-`status`, `validate`, `results`) are unchanged.
+`status`, `validate`, `results`) are unchanged, except that `init` also takes `--manual-json`.
 
 ### Writing rules
 
@@ -145,6 +165,8 @@ a workspace you can spare, before trusting it:
 5. Set `notify` to your own user id and check the comment mentions you once.
 6. Run `push-docs` twice and check the Doc is rewritten, not duplicated.
 7. Archive a run list by hand and check the next sync still finds the others.
+8. Run `/qa-tracker --clicks` on a folder with one missing field and one missing status, and check
+   both are added with the right type and options and nothing else changed.
 
 ## The unattended journey: `/qa-auto`
 
