@@ -21,6 +21,8 @@ support <verb>", and that work is done by hand following the prose above.
 - `push-results`: exits 2.
 - `push-bug`: exits 2.
 - `update-retest`: exits 2.
+- `sync-bugs`: exits 2.
+- `export-record --spec <target>`: writes the spec's QA record to `docs/qa/<target>/`.
 - `status`: exits 2.
 - `validate`: checks the catalog against the schema. Exit 0 only when it is clean.
 - `results`: prints each case's result for a run, as JSON.

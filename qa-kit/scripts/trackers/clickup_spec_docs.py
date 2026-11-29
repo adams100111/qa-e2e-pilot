@@ -357,7 +357,7 @@ class DocSync(SpecSync):
             if title:
                 marks.add(core.fingerprint(clickup._case_of(results, criterion) or criterion or str(r.get("id") or ""),
                                            str(r.get("persona") or ""), title))
-        return [self.bug_row(b) for b in self.open_bugs() if str(self.live_field(b, self._bug_ref)) in marks]
+        return [self.bug_row(b) for b in self.open_bugs() if clickup.bug_key(self.live_field(b, self._bug_ref)) in marks]
 
     # -- Docs and pages
 

@@ -35,7 +35,9 @@ MACHINE_REL = Path(".config") / "qa-kit" / "tracker.json"
 BACKENDS = ("local", "clickup", "github", "other")
 STATUS_CEILINGS = ("none", "testing")
 GUIDE_AS = ("tasks", "doc")
-BUGS_TO = ("same", "issue-tracker")
+BUGS_TO = ("same", "issue-tracker", "both")
+# `github.repo` is `owner/name`; a label is passed to gh, which splits `--label` on commas
+REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 EVIDENCE_LEVELS = ("standard", "failures", "none")
 SPEC_LAYOUTS = ("subfolder", "flat")
 LIST_MODES = ("fresh", "reuse")
@@ -156,6 +158,38 @@ def _settings_problems(settings: dict) -> List[str]:
     return problems
 
 
+def _github_problems(merged: dict) -> List[str]:
+    """`github` (ADR-0037): `repo` as `owner/name`, required with `bugsTo: both`, and a label.
+    gh carries its own login, so no key here ever holds a token."""
+    gh = merged.get("github")
+    if not isinstance(gh, dict):
+        return ["github must be an object"]
+    problems = []
+    repo = gh.get("repo")
+    if repo is not None and not (isinstance(repo, str) and REPO_RE.match(repo)):
+        problems.append("github.repo must be owner/name")
+    elif repo is None and merged.get("bugsTo") == "both":
+        problems.append("bugsTo both needs github.repo (owner/name)")
+    label = gh.get("label")
+    if not (isinstance(label, str) and label.strip() and "," not in label):
+        problems.append("github.label must be a non-empty label name without commas")
+    if merged.get("bugsTo") == "both" and merged.get("backend") != "clickup":
+        problems.append("bugsTo both needs the clickup backend")
+    return problems
+
+
+def _record_problems(merged: dict) -> List[str]:
+    """`record.dir`: a relative path inside the project, where `export-record` writes."""
+    rec = merged.get("record")
+    d = rec.get("dir") if isinstance(rec, dict) else None
+    if not isinstance(rec, dict):
+        return ["record must be an object"]
+    if not (isinstance(d, str) and d.strip() and not Path(d).is_absolute()
+            and ".." not in Path(d).parts and not d.startswith("~")):
+        return ["record.dir must be a relative path inside the project"]
+    return []
+
+
 def load_config(project: Path) -> Config:
     """Merge the template, the machine file and `docs/agents/qa-tracker.json` (later wins)."""
     project = Path(project)
@@ -177,6 +211,8 @@ def load_config(project: Path) -> Config:
         problems.append(f"guideAs must be one of {', '.join(GUIDE_AS)}")
     if merged.get("bugsTo") not in BUGS_TO:
         problems.append(f"bugsTo must be one of {', '.join(BUGS_TO)}")
+    problems.extend(_github_problems(merged))
+    problems.extend(_record_problems(merged))
     problems.extend(_settings_problems(merged))
     for key in ("specs", "specDefaults"):
         if not isinstance(merged.get(key), dict):

@@ -25,6 +25,9 @@ Run them as `bash <qa-kit>/scripts/tracker.sh <verb>`. Each verb is a dry run un
 - `update-retest`: for bugs in `retest`, adds a line saying whether the case passed or is still
   failing on this run. A case that was blocked, deferred or errored, or has no result in this run,
   gets no line. It never changes the status.
+- `sync-bugs`: exits 2. It needs ClickUp with `bugsTo: both`.
+- `export-record --spec <target>`: writes the spec's QA record to `docs/qa/<target>/` (see the
+  ClickUp rules); here the bug table has no GitHub or ClickUp column values.
 - `status`: shows what each verb would change.
 - `validate`: checks the catalog against the schema. Exit 0 only when it is clean.
 - `results`: prints each case's result for a run, as JSON.
