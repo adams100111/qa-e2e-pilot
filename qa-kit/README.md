@@ -138,11 +138,40 @@ Run them as `bash qa-kit/scripts/tracker.sh <verb>`. Every verb is a dry run unt
 | `push-docs` | `--spec`, `--run` | Writes the Overview, Scenarios and Results pages and the project Doc. |
 | `spec-note` | `--spec`, `--file`, `--blocked` | Comments the note in the file on the Run summary ticket; `--blocked` also sets it to blocked. |
 | `spec-status` | `--spec` | Prints one JSON line: the links and whether ClickUp is behind. |
-| `push-bug`, `update-retest` | `--spec`, `--run` | The bug verbs; with `--spec` they use that spec's settings. |
+| `push-bug`, `update-retest` | `--spec`, `--run` | The bug verbs; with `--spec` they use that spec's settings. With `bugsTo: both` they also file and update the GitHub issue. |
+| `sync-bugs` | | With `bugsTo: both`: moves each bug card to the status its GitHub issue gives. Reads GitHub, never writes it. |
+| `export-record` | `--spec`, `--run` | Writes the spec's record into the repository (`record.dir`, default `docs/qa/<target>/`). Never commits. |
 
 Without `--spec` a spec verb uses the only enabled spec, and stops with an error when it cannot
 tell which. The catalog verbs (`init`, `push-plan`, `pull-plan`, `push-run`, `push-results`,
 `status`, `validate`, `results`) are unchanged, except that `init` also takes `--manual-json`.
+
+### Bugs in GitHub and ClickUp
+
+With `bugsTo: both` (offered by `/qa-tracker` when the remote is GitHub and the tracker is ClickUp),
+each bug lives in two places: a GitHub issue for developers and a card in the ClickUp Bugs list for
+managers, testers and admins. Design in ADR-0037.
+
+- **One reference.** The card and the issue share the bug's fingerprint, the 12-character Ref push-bug
+  already wrote on cards. The card keeps it in its Ref field and never mentions GitHub. The issue
+  carries it in a hidden marker `<!-- qa-kit:ref=<ref> -->` and links the card.
+- **The issue is the technical record:** steps, expected and actual, suspected layer, run id,
+  criterion, page URL, failing requests, console lines and the paths of the evidence files under
+  `.qa/runs/` (listed, not uploaded). Secrets are masked. A rerun finds the issue by its marker and
+  updates it; a closed issue the bug shows up in again is reopened with one comment.
+- **One side failing** is reported in one line and exits 1 after the other side is done. Running
+  `push-bug` again completes the missing side.
+- **Status moves one way**, GitHub to ClickUp, with `sync-bugs`: closed issue to `retest`, the
+  `qa:fixing` label or an open linked pull request to `fixing`, the `qa:triaged` label to `triaged`,
+  else `open`. A card a person moved is left alone and a closed card never moves back.
+  `update-retest` closes the card of a passed retest and comments on the issue; a failed retest
+  reopens the issue with a comment and moves the card back to `open` (or `fixing`).
+- **GitHub is reached only through `gh`** (`gh auth login`), which carries its own login. No GitHub
+  token is read, printed or stored.
+- **The repository record:** `export-record --spec <target>` writes `docs/qa/<target>/` with the
+  spec's `scenarios.md` and `checklist.json`, the latest run's `report.md` and a `bugs.md` table (Ref,
+  title, GitHub issue, ClickUp status, criterion, first seen run). It copies no screenshots or other
+  evidence and never commits.
 
 ### Writing rules
 
@@ -167,6 +196,9 @@ a workspace you can spare, before trusting it:
 7. Archive a run list by hand and check the next sync still finds the others.
 8. Run `/qa-tracker --clicks` on a folder with one missing field and one missing status, and check
    both are added with the right type and options and nothing else changed.
+9. With `bugsTo: both` on a repository you can spare: run `push-bug --apply` twice and check one
+   issue per bug, then close an issue, run `sync-bugs --apply` and check its card moved to `retest`.
+   The `gh` calls have only run against a stub.
 
 ## The unattended journey: `/qa-auto`
 
@@ -228,7 +260,7 @@ a `.qa/config.json` and working sign-in for the roles. Run it in the main sessio
 - `surface-access.sh` — `derive` / `confirm-table` / `apply [--assume]` / `personas`: who SHOULD reach each census surface (`.qa/surface-access.json`). Crawl reach on a hinted surface without a matching permission hint is never `allowed` until a human confirms it; `--assume` (autonomous setup) marks entries `assumption:true` and never denies.
 - `generate-ship-criteria.sh` — census + access + authz matrix → generated rows: load-clean sweep, deny rows only where permission evidence exists, same-role ownership isolation, form input edge cases (with a sampled URL and an action that reaches the form), UX revisits per viewport × locale × color scheme. Token-safe ids; overflow past `criteriaBudget` reported, never dropped.
 - `coverage.sh` — role × surface coverage (`covered` / `covered-sweep` / `excluded` / `uncovered`); `--mode block` exits 1 on any uncovered pair, an empty census, or a failed adapter without `--accept-crawl-only`. `--scope` / `--roles` / exclusion globs scope it.
-- `tracker.sh` — the QA tracker: catalog verbs plus the spec verbs above; Python under `scripts/trackers/` (`cli.py`, `clickup*.py`, `cards.py`, `spec_runs.py`, `spec_docs.py`, `wording.py`, `core.py`). Never touches the engine.
+- `tracker.sh` — the QA tracker: catalog verbs plus the spec verbs above; Python under `scripts/trackers/` (`cli.py`, `clickup*.py`, `cards.py`, `spec_runs.py`, `spec_docs.py`, `wording.py`, `core.py`, and for bugs in both `github.py`, `github_bugs.py`, `record.py`). Never touches the engine.
 - `auto.sh` — the state machine of an unattended journey: `start` / `resume` / `stop` / `status` / `next` / `step-start` / `step-done` / `signin` / `decide` / `second` / `note` / `audit` / `handoff`. Writes only under `.qa/specs/<target>/auto/`; calls no engine script.
 - `oracle-confirm.sh` — `render <checklist> <out.html>`: an offline page (works from `file://`, no network) grouping unconfirmed expected values by business rule, with accept / edit / unknown per row or per group, saving `oracle-decisions.json`; `apply <checklist> <decisions>`: accepted and edited values become `oracleSource: "human"` (backup `checklist.json.bak`), unknown stays as it was. `check-fixtures.sh` also accepts `oracleSource: "spec"` with a contained `citation` `<path>:<line>`. Only `human`/`spec` can ground a high-confidence pass (the engine's ORACLE GATE, ADR-0032).
 

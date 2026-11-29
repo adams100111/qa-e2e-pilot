@@ -694,6 +694,35 @@ The headline release: the engine now tells the truth about its own accuracy.
 
 ## qa-kit (process shell)
 
+### v0.7.0 — 2026-11-29 · "Bugs for developers and for the business"
+
+Needs engine `~0.12.0`, unchanged. Design in ADR-0037.
+
+**Added**
+
+- **`bugsTo: both`: each bug is a GitHub issue and a ClickUp card.** `/qa-tracker` offers it when the
+  remote is GitHub and the tracker is ClickUp, and asks for the repository (parsed from the git remote).
+  The card stays business-only; the issue is the developers' record: steps, expected and actual,
+  suspected layer, run, criterion, page, failing requests, console lines, the paths of the evidence
+  files (listed, not uploaded) and a link to the card. Both carry the bug's existing fingerprint as
+  their shared reference, the issue in a hidden marker, so a rerun updates instead of duplicating.
+  When one side fails, `push-bug` says which in one line and exits 1 after doing the other; a rerun
+  completes it. GitHub is reached only through `gh` and its own sign-in; no token is stored.
+- **`sync-bugs`** moves bug cards from their issue's state, one way: closed to `retest`, `qa:fixing` or
+  an open linked pull request to `fixing`, `qa:triaged` to `triaged`, else `open`. A card a person
+  moved is left alone and a closed card never moves back.
+- **`update-retest` with `both`** closes the card of a passed retest and comments on the issue; a failed
+  retest reopens the issue with a comment and moves the card back to `open` (or `fixing`).
+- **`export-record --spec <target>`** writes the spec's record into the repository (`record.dir`,
+  default `docs/qa/<target>/`): scenarios, checklist, the latest run's report and a bug table. No
+  screenshots, no commit.
+- Config keys `github.repo`, `github.label` (default `qa-bug`) and `record.dir`.
+
+**Changed**
+
+- A bug card's Ref may now carry a status letter after the fingerprint once the tool has moved the
+  card. Every lookup compares the fingerprint, so existing cards are found as before.
+
 ### v0.6.0 — 2026-11-29 · "Let it do the ClickUp clicks"
 
 Needs engine `~0.12.0`, unchanged. Design in ADR-0036.
