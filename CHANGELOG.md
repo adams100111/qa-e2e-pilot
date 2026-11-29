@@ -8,6 +8,21 @@ and **qa-kit** (the step-gated process shell). Releases are git tags `{plugin-na
 
 ## qa-e2e-pilot (engine)
 
+### v0.12.5 — 2026-11-29 · "The census sees buttons and forms"
+
+**Fixed**
+
+- **`crawl-safety.js` and `form-inventory.js` returned nothing in the browser.** Both ended in an
+  expression statement whose value was meant to be the result, but `browser_evaluate` takes a
+  function, and the block hook admits a shipped script only as the body of `() => { <file> }`. That
+  body returned `undefined`, so a crawl could classify no control and record no form: every button
+  landed in `unexplored` and every `forms` array was empty. Both scripts now `return` their array in
+  the browser branch, the same contract as `observe.js`; under Node a CommonJS module may return at
+  top level, so `require()` still exports the pure cores.
+- `tests/crawl-safety/run.sh` runs both scripts as a function body (`new Function`), the way
+  `browser_evaluate` does, instead of reading a `vm` completion value. Its two in-page cases fail on
+  v0.12.4 and pass now.
+
 ### v0.12.4 — 2026-11-29 · "The census can run"
 
 **Fixed**

@@ -343,13 +343,16 @@ function PAGE_ROUTE_MATCH() {
 }
 
 // ===== Dual entry point =====
-// Browser: the ternary's VALUE is the classification array (the evaluate() contract). As a side
-// effect it publishes `window.__qaRouteMatch` ("page:<component>" or null) for the visit record.
-// Node: export the pure cores; SCAN() is never called on require.
-typeof document !== 'undefined'
-  ? (window.__qaRouteMatch = PAGE_ROUTE_MATCH(), SCAN(window.__qaCrawlOptions || {}))
-  : (typeof module !== 'undefined' && module.exports &&
-     (module.exports = {
+// Browser: injected as the BODY of a browser_evaluate function, `() => { <this file> }`, the
+// same contract as observe.js. The return below is the classification array; as a side effect it
+// publishes `window.__qaRouteMatch` ("page:<component>" or null) for the visit record.
+// Node: a CommonJS module may return at top level; it exports the pure cores and SCAN() never runs.
+if (typeof document !== 'undefined') {
+  window.__qaRouteMatch = PAGE_ROUTE_MATCH();
+  return SCAN(window.__qaCrawlOptions || {});
+}
+if (typeof module !== 'undefined' && module.exports) {
+  module.exports = {
        classify: classify,
        normalizeText: normalizeText,
        accessibleName: accessibleName,
@@ -365,4 +368,5 @@ typeof document !== 'undefined'
        SAFE_EN: SAFE_EN,
        UNSAFE_AR_TERMS: UNSAFE_AR_TERMS,
        SAFE_AR_TERMS: SAFE_AR_TERMS
-     }));
+     };
+}
