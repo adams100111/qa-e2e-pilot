@@ -21,6 +21,8 @@ Use the local backend or ClickUp until it ships.
 - `push-results`: not yet available.
 - `push-bug`: not yet available.
 - `update-retest`: not yet available.
+- `sync-bugs`: not yet available.
+- `export-record --spec <target>`: writes the spec's QA record to `docs/qa/<target>/`. Works today.
 - `status`: not yet available.
 - `validate`: checks the catalog against the schema. Works today.
 - `results`: prints each case's result for a run, as JSON. Works today.

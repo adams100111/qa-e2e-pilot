@@ -7,7 +7,9 @@ disable-model-invocation: false
 Set up the QA tracker for this project. You ask a few questions, then write two files: rules a
 person can read (`docs/agents/qa-tracker.md`) and config the scripts read
 (`docs/agents/qa-tracker.json`). Full input: `$ARGUMENTS`. With `--reconfigure`, show the current
-answers first and change only what the user changes. With `--clicks`, do only "The clicks, in a
+answers first and change only what the user changes; when the bugs answer changes to `both`, ask for
+the repository as Question 2 does, and when it changes away from `both`, keep the `github` key as it
+is (the scripts stop using it). With `--clicks`, do only "The clicks, in a
 browser" below (for the project folder, or with `--spec <target>` for that spec), then stop: it
 finishes or resumes the clicks an earlier setup left.
 
@@ -93,13 +95,23 @@ answer before the next question.
 - Other: ask the user to describe the workflow in one paragraph. Record it as prose.
 
 **Question 2. "Where do bugs go?"**
-- The same tracker: recommended.
+- The same tracker: recommended, except in the case below.
+- Both: GitHub issues for developers, ClickUp cards for the business view (recommended when the
+  remote is GitHub and the tracker is ClickUp). Offer it only when the answer to Question 1 is
+  ClickUp. Then ask for the GitHub repository, offering the `owner/name` parsed from the GitHub
+  remote that `git remote -v` showed. Check that `gh` is installed and signed in with
+  `gh auth status` (it prints no token) and, if not, tell the person to run `gh auth login`
+  themselves. Never ask for a GitHub token, read one or store one.
 - The issue tracker the project already uses. If `docs/agents/issue-tracker.md` exists, read it and
   offer that tracker by name.
 
 Record the answer as `bugsTo` in `docs/agents/qa-tracker.json`: `same` for the same tracker,
-`issue-tracker` for the project's issue tracker. With `issue-tracker`, `push-bug` and `update-retest`
-do nothing and say so.
+`issue-tracker` for the project's issue tracker, `bugsTo: both` for both. With both, also write
+`github.repo` (`owner/name`) and leave `github.label` at `qa-bug` unless the person names another.
+With `issue-tracker`, `push-bug` and `update-retest` do nothing and say so. With both, `push-bug`
+files each bug as a ClickUp card and a GitHub issue that share one reference, `sync-bugs` moves the
+cards from the issues' state, and `export-record --spec <target>` writes the spec's record into the
+repository.
 
 **Question 3. "Keep the default statuses?"**
 Recommended: yes.
@@ -125,7 +137,8 @@ Show the user the draft of each file below. Let them edit it. Write only after t
    heading), so the writing rules sit beside the answers once.
 2. `docs/agents/qa-tracker.json`: start from `${CLAUDE_PLUGIN_ROOT}/templates/qa-tracker-config.json` and set
    `backend` (`local`, `clickup`, `github` or `other`), `catalog` if it is not the default, the
-   statuses if the user changed them, `ids` and `guideAs` for ClickUp. Keep every other key. For "Other",
+   statuses if the user changed them, `ids` and `guideAs` for ClickUp, and `bugsTo` with `github`
+   when bugs go to both. Keep every other key. For "Other",
    write `backend: "other"` and nothing else beyond the template defaults. `validate` and
    `results` still work (they need no tracker); every other verb exits 2.
    Never put the ClickUp token, or any other secret, in this file.
@@ -223,4 +236,5 @@ Rules for the whole step:
 ## 7. Finish
 
 Say what was written, one line per file. Remind the user that the token, if any, comes from the
-environment variable `CLICKUP_API_TOKEN` and is never stored in the repo.
+environment variable `CLICKUP_API_TOKEN` and is never stored in the repo. With bugs in both, say that
+GitHub is reached through `gh` and its own sign-in, and that no GitHub token is stored either.

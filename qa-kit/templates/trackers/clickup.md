@@ -22,8 +22,10 @@ the source of truth for cases.
   `push-plan` sets retired or orphaned cases, and guide tasks retired into the doc, to `skipped`.
   With your own status names, the first and second case statuses and the last one play those roles.
 - The tool writes only its own fields, "Last check result" and "Last check run", and adds comments.
-- Bugs are created in `open` (the first bug status). The tool never moves or closes a bug. The
-  team owns bug status.
+- Bugs are created in `open` (the first bug status). With `bugsTo` `same` the tool never moves or
+  closes a bug: the team owns bug status. With `bugsTo` `both` the developers' GitHub issue owns it:
+  `sync-bugs` moves the card from the issue's state and `update-retest` closes a card whose retest
+  passed. A card a person moved is still left alone, and a closed card never moves back.
 - If a person edits a case description in ClickUp, the tool reports it as drift and skips that case
   until someone copies the edit into the catalog or passes `--overwrite`. Drift detection works on a
   machine that holds the last-pushed cache (`.qa/tracker-map.json`); without it, the catalog wins.
@@ -46,9 +48,19 @@ Run them as `bash <qa-kit>/scripts/tracker.sh <verb>`. Each verb is a dry run un
 - `push-results`: writes each case's result into "Last check result" and "Last check run" and adds
   a comment with the evidence summary.
 - `push-bug`: files each new bug with its case link, severity, steps, expected and actual. A bug that
-  is already open gets a "still happens" comment instead of a second task.
+  is already open gets a "still happens" comment instead of a second task. With `bugsTo` `both` it
+  also files the GitHub issue (see below).
 - `update-retest`: for bugs in `retest`, comments whether the linked case passed on this run. It
-  never closes the bug.
+  never closes the bug, except with `bugsTo` `both`: a retest that passed closes the card and comments
+  on the issue; one that failed reopens the issue with a comment and moves the card back to `open`
+  (`fixing` when the issue has the `qa:fixing` label).
+- `sync-bugs`: with `bugsTo` `both`, moves each bug card to the status its GitHub issue gives: a
+  closed issue is `retest`, an open one with the `qa:fixing` label or an open pull request linked to
+  it is `fixing`, the `qa:triaged` label is `triaged`, any other open issue is `open`. It reads GitHub
+  and never writes to it.
+- `export-record --spec <target>`: writes the spec's QA record into the repository, under
+  `record.dir` (default `docs/qa/<target>/`): the scenarios, the checklist, the latest run's report
+  and a table of the spec's bugs. It copies no screenshots or other evidence and never commits.
 - `lint --spec <target>`: checks `tracker-cards.json` against the checklist and the writing rules.
   Needs no token.
 - `spec-init --spec <target>`: creates the spec's subfolder and Overview doc, or binds the folder or
@@ -85,7 +97,25 @@ Keys in `docs/agents/qa-tracker.json`:
   generated text (run names, results, comments and bugs), so a product named "AI …" must be listed
   here, or every item that names it is skipped.
 - `bugsTo`: `same` (the default) files bugs in the Bugs list. `issue-tracker` leaves bugs to the
-  project's issue tracker, and `push-bug` and `update-retest` do nothing.
+  project's issue tracker, and `push-bug` and `update-retest` do nothing. `both` files each bug twice:
+  a card in the Bugs list for the business view and a GitHub issue for developers.
+- `github.repo`: the GitHub repository for the issues, as `owner/name`. Needed with `both`.
+- `github.label`: the label every issue gets and is listed by. Default `qa-bug`.
+- `record.dir`: where `export-record` writes, relative to the repository. Default `docs/qa`.
+
+## Bugs in GitHub and ClickUp (`bugsTo` `both`)
+
+- GitHub is reached only through the `gh` command, signed in with `gh auth login`. No GitHub token
+  is read, printed or stored by the tool.
+- The card and the issue share one reference, the bug's Ref (12 letters and digits). The card
+  keeps it in its Ref field and never mentions GitHub. The issue carries it in a hidden marker,
+  which is how a rerun finds the issue again and updates it instead of filing a second one.
+- The issue is the developers' record: title, steps, expected and actual, suspected layer, run,
+  criterion, page, failing requests, console lines, the paths of the evidence files under
+  `.qa/runs/` (listed, not uploaded) and a link to the card.
+- `push-bug` files the card first, then the issue. When one side fails it says which in one line and
+  exits 1 after doing the other side; run it again to complete the missing side.
+- Status moves one way, GitHub to ClickUp. Changing a card never changes the issue.
 
 ## Rules
 

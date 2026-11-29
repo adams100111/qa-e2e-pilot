@@ -537,7 +537,7 @@ class RunSync(SpecSync):
                 continue
             done.add(mark)
             shown = core.redact(raw, self.cfg)  # printed here only, never sent
-            matches = [b for b in bugs if str(self.live_field(b, ref_fid) or "") == mark]
+            matches = [b for b in bugs if clickup.bug_key(self.live_field(b, ref_fid)) == mark]
             bug = next((b for b in matches if not _is_closed(b, closed)), matches[0] if matches else None)
             if bug is None:
                 # a failure: a bug whose push was skipped must not let the run's sync pass quietly

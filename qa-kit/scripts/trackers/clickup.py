@@ -1029,6 +1029,50 @@ MANIFEST_KEYS = {
 }
 
 
+# A bug card's Ref is the bug's fingerprint (core.fingerprint, 12 hex), the one reference its
+# GitHub issue carries too (ADR-0037). Once the tool moves a card (bugsTo both) a status letter
+# follows, as on a scenario ticket (ADR-0034 B): `<fp>-<s>` is the status the tool last wrote and
+# `<fp>-<from><to>` a move in progress. A bare `<fp>` is a card push-bug filed in the first status.
+BUG_LETTERS = {"open": "o", "triaged": "t", "fixing": "f", "retest": "r", "closed": "c"}
+BUG_ROLE_OF = {v: k for k, v in BUG_LETTERS.items()}
+_BUG_REF_RE = re.compile(r"([0-9a-f]{12})(?:-([otfrc])([otfrc])?)?")
+
+
+def parse_bug_ref(value: Any) -> Optional[dict]:
+    """`{"key", "role", "pending"}` for a bug card's Ref, or None when it is not one."""
+    m = _BUG_REF_RE.fullmatch(value.strip()) if isinstance(value, str) else None
+    if not m or (m.group(3) and m.group(2) == m.group(3)):
+        return None
+    return {"key": m.group(1), "role": BUG_ROLE_OF[m.group(2)] if m.group(2) else "open",
+            "pending": BUG_ROLE_OF[m.group(3)] if m.group(3) else None}
+
+
+def bug_ref(key: str, role: str, pending: Optional[str] = None) -> str:
+    """The Ref of a bug card the tool left in `role` (or is moving from `role` to `pending`)."""
+    return f"{key}-{BUG_LETTERS[role]}{BUG_LETTERS[pending] if pending and pending != role else ''}"
+
+
+def bug_key(value: Any) -> str:
+    """The fingerprint in a bug card's Ref; any other value as it is."""
+    p = parse_bug_ref(value)
+    return p["key"] if p else str(value or "")
+
+
+def bug_fingerprint(results: Dict[str, dict], row: dict) -> str:
+    """The fingerprint push-bug gives an exported bug row: its case (else criterion, else export
+    id), its persona and its title."""
+    criterion = str(row.get("criterionId") or row.get("criterion_id") or "")
+    return fingerprint(_case_of(results, criterion) or criterion or str(row.get("id") or ""),
+                       str(row.get("persona") or ""), str(row.get("title") or ""))
+
+
+def card_url(t: Optional[dict]) -> Optional[str]:
+    """The ClickUp link of a card, or None for a card not made yet (a dry run)."""
+    if not t or str(t.get("id") or "").startswith("<"):
+        return None
+    return str(t.get("url") or f"https://app.clickup.com/t/{t['id']}")
+
+
 def _status_of(t: dict) -> str:
     return str((t.get("status") or {}).get("status") or "").strip().lower()
 
@@ -1324,11 +1368,18 @@ def _push_results(ctx) -> None:
 
 
 def push_bug(ctx) -> None:
+    if ctx.cfg.get("bugsTo") == "both":
+        from trackers import github_bugs
+        github_bugs.push_bug(ctx)
+        return
     with _keep_cache(ctx):
         _push_bug(ctx)
 
 
-def _push_bug(ctx) -> None:
+def _push_bug(ctx, cards: Optional[Dict[str, dict]] = None) -> None:
+    """File the run's bugs in the Bugs list. `cards`, when given, gets each bug's card by its
+    fingerprint: the one found open or the one just made (an `<new:…>` id in a dry run)."""
+    cards = {} if cards is None else cards
     m = _Mirror(ctx)
     rows = _bug_rows(m.run_dir)
     if not rows:
@@ -1377,7 +1428,7 @@ def _push_bug(ctx) -> None:
                 steps.append(s)
         if not title or actual is None or expected is None or steps is None:
             continue
-        matches = [t for t in bugs if str(m.live_field(t, ref_fid) or "") == ref]
+        matches = [t for t in bugs if bug_key(m.live_field(t, ref_fid)) == ref]
         live_open = [t for t in matches if not _is_closed(t, m.bug_closed)]
         if len(live_open) > 1:
             m.log.skip("duplicate", f"{ref}: {', '.join(str(t['id']) for t in live_open)}")
@@ -1385,6 +1436,7 @@ def _push_bug(ctx) -> None:
         m.checked("bug", ref, live_open[0] if live_open else None)
         if live_open:
             t = live_open[0]
+            cards[ref] = t
             if ctx.log.apply:
                 ctx.cache.put("bug", ref, str(t["id"]), None)
             if run_fid and m.live_field(t, run_fid) == run_text:
@@ -1414,14 +1466,15 @@ def _push_bug(ctx) -> None:
         body["custom_fields"] = fields
 
         def find(ts, ref=ref):
-            return next((x for x in ts if str(m.live_field(x, ref_fid) or "") == ref
+            return next((x for x in ts if bug_key(m.live_field(x, ref_fid)) == ref
                          and not _is_closed(x, m.bug_closed)), None)
         kind = "create-again" if note else "create"
         r = m.write(kind, f"{ref}: {title}", m.safe_create(bid, body, find))
         if ctx.log.apply and not (r and r.get("id")):
             continue
         new = {"id": str(r["id"]) if r and r.get("id") else f"<new:{ref}>", "name": title,
-               "custom_fields": r.get("custom_fields") if r else []}
+               "custom_fields": r.get("custom_fields") if r else [], "url": r.get("url") if r else None}
+        cards[ref] = new
         if ctx.log.apply:
             ctx.cache.put("bug", ref, new["id"], None)
         case_task = m.folder.by_tc.get(case_id) if case_id else None
@@ -1436,13 +1489,30 @@ def _push_bug(ctx) -> None:
 
 
 def update_retest(ctx) -> None:
+    if ctx.cfg.get("bugsTo") == "both":
+        from trackers import github_bugs
+        github_bugs.update_retest(ctx)
+        return
     with _keep_cache(ctx):
         _update_retest(ctx)
 
 
-def _update_retest(ctx) -> None:
+def sync_bugs(ctx) -> None:
+    """`tracker.sh sync-bugs`: GitHub issue state to ClickUp bug status (bugsTo both only)."""
+    from trackers import github_bugs
+    github_bugs.sync_bugs(ctx)
+
+
+def export_record(ctx) -> None:
+    """`tracker.sh export-record --spec <target>`: the spec's QA record as files in the repo."""
+    from trackers import record
+    record.export_record(ctx)
+
+
+def _update_retest(ctx, outcome_of: Optional[Callable[[Any, dict, str], None]] = None) -> None:
     """Bugs in `retest`: when every linked case has a result in this run, set Retest result to
-    passed (all pass) or still failing (any fail) and comment. Never changes a status."""
+    passed (all pass) or still failing (any fail) and comment. Never changes a status here;
+    `outcome_of(m, task, outcome)`, when given, is called after (bugsTo both moves the card)."""
     m = _Mirror(ctx)
     bid = m.list_id(m.bugs_list)
     if bid is None:
@@ -1487,3 +1557,5 @@ def _update_retest(ctx) -> None:
             m.set_field(t, retest_fid, opt, f"{name}: Retest result = {outcome}")
         if text not in m.comments(str(t["id"])):
             m.say_comment(t, text, f"{name}: {outcome}")
+        if outcome_of is not None:
+            outcome_of(m, t, outcome)

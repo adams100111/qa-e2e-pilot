@@ -4,6 +4,13 @@
   "guideDir": ".qa/guide",
   "guideAs": "tasks",
   "bugsTo": "same",
+  "github": {
+    "repo": null,
+    "label": "qa-bug"
+  },
+  "record": {
+    "dir": "docs/qa"
+  },
   "ids": {
     "workspace": null,
     "space": null,
