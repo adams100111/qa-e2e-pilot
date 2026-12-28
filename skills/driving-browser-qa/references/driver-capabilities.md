@@ -23,7 +23,7 @@ bash "$B" browser_snapshot '{"target":"[role=dialog]"}'
 bash "$B" browser_click '{"target":"#save"}'
 ```
 
-Capability and argument names are the same as the Playwright MCP tools. JSON can also come on stdin with `-` as the argument. The command runs the live gates (`block-hook.sh`) and records each act (`capture-hook.sh`) itself, on every harness.
+Capability and argument names are the same as the Playwright MCP tools. A single quote inside the JSON ends the shell argument: write `\"` in code and selectors. For text with an apostrophe send the JSON on stdin: `bash "$B" browser_type - <<'EOF'`. The command runs the live gates (`block-hook.sh`) and records each act (`capture-hook.sh`) itself, on every harness.
 
 **Rules**
 
@@ -52,7 +52,7 @@ Capability and argument names are the same as the Playwright MCP tools. JSON can
 
 | Script | Call |
 |---|---|
-| `observe.js` | `{"filename":"<path>"}`, later rounds `{"function":"() => __qaObserve({ digestSelector: 'body', runUx: true })"}` |
+| `observe.js` | `{"filename":"<path>"}`, later rounds `{"function":"() => __qaObserve({ digestSelector: \"body\", runUx: true })"}` |
 | `ux-detectors.js`, `crawl-safety.js`, `form-inventory.js` | `{"filename":"<path>"}` |
 | `overlay-stack.js` | `{"filename":"<path>","then":"window.__overlayStack.extractOverlayStack()"}` |
 | `click-by-text.js` | `{"filename":"<path>","then":"(\"Manage\")"}` |

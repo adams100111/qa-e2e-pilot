@@ -93,7 +93,7 @@ Prerequisites:
    ```js
    return await probe({ url: '/api/trpc/governance.templateList' });
    ```
-3. Pass the combined text to **browser_evaluate**. On agent-browser steps 1–3 are one call: `{"filename":"<path to backend-probe.js>","then":"return await probe({ url: '/api/trpc/governance.templateList' });"}`. Never `browser_run_code_unsafe` — `scripts/block-hook.sh` denies it unconditionally on every phase, any payload (RCE-equivalent); if `browser_evaluate` is genuinely unavailable on the configured driver, record the probe step `blocked` instead of substituting it.
+3. Pass the combined text to **browser_evaluate**. On agent-browser steps 1–3 are one call: `{"filename":"<path to backend-probe.js>","then":"return await probe({ url: \"/api/trpc/governance.templateList\" });"}`. Never `browser_run_code_unsafe` — `scripts/block-hook.sh` denies it unconditionally on every phase, any payload (RCE-equivalent); if `browser_evaluate` is genuinely unavailable on the configured driver, record the probe step `blocked` instead of substituting it.
 4. Capture the returned object: `{ ok, status, url, body, durationMs }`.
 
 The script uses `credentials:'include'` so the existing session cookies authenticate the call automatically. It refuses any non-GET unless `allowWrite:true` is explicitly passed. It strips auth headers from anything it echoes and truncates body to 8 000 chars.
