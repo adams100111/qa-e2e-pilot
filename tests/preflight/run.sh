@@ -24,8 +24,22 @@ SRV_PID=$!
 for _ in $(seq 1 50); do curl -s -o /dev/null "http://127.0.0.1:$PORT/" && break; sleep 0.1; done
 
 mkdir -p "$WORK/proj/.qa" "$WORK/home"
+# A private PATH: the real npm, npx, claude and agent-browser must never run here. The tools
+# preflight needs are linked one by one; the four fakes log their arguments.
+TOOLS="$WORK/tools"; BIN="$WORK/bin"; NONODE="$WORK/nonode"; mkdir -p "$TOOLS" "$BIN" "$NONODE"
+for t in bash sh env cat curl jq grep sed awk find head seq tr mkdir dirname basename readlink node rm; do
+  p="$(command -v "$t")" && ln -s "$p" "$TOOLS/$t"
+done
+cp -P "$TOOLS"/* "$NONODE/"; rm "$NONODE/node"
+export LOG="$WORK/log"; : > "$LOG"
+fake() { printf '#!/usr/bin/env bash\necho "%s :: $*" >> "$LOG"\n%s\n' "$1" "$2" > "$BIN/$1"; chmod +x "$BIN/$1"; }
+fake npm 'echo "npm error E404 registry says no" >&2; exit 1'
+fake npx 'exit 1'
+fake claude 'echo "[]"'
+fake agent-browser '[ "$1" != --version ] || echo "agent-browser 0.45.1"'
 cfg() { printf '%s' "$1" > "$WORK/proj/.qa/config.json"; }
-pf() { ( cd "$WORK/proj" && env -u PLAYWRIGHT_MCP_SAVE_SESSION HOME="$WORK/home" "$@" bash "$PF" 2>&1 ); }
+pf() { ( cd "$WORK/proj" && env -u PLAYWRIGHT_MCP_SAVE_SESSION -u QA_RUN_ID -u QA_CONFIG -u QA_HARNESS -u CLAUDE_PLUGIN_ROOT -u CLAUDE_PID -u AGENT_BROWSER_EXECUTABLE_PATH -u PLAYWRIGHT_BROWSERS_PATH \
+  CLAUDECODE=1 PATH="$BIN:$TOOLS" HOME="$WORK/home" QA_BROWSER_HOME="$WORK/kit" "$@" bash "${PF_AT:-$PF}" 2>&1 ); }
 
 BASE="\"baseUrl\":\"http://127.0.0.1:$PORT/\",\"drivers\":[{\"id\":\"pw\",\"preset\":\"managed\"}]"
 
@@ -58,8 +72,92 @@ cfg "{$BASE}"
 OUT="$(pf)"
 contains "saveSession unset defaults to on -> absent warning" "$OUT" "save-session: absent"
 
-kill "$SRV_PID" 2>/dev/null; wait "$SRV_PID" 2>/dev/null; SRV_PID=""
+# --- browser driver: resolve, report, make available ------------------------
+URL="\"baseUrl\":\"http://127.0.0.1:$PORT/\""
+cfg "{$BASE}"; : > "$LOG"
 OUT="$(pf)"; RC=$?
+check "edited drivers: exits 0" "$RC" "0"
+contains "edited drivers: driver and source are printed" "$OUT" "Browser driver: playwright (edited-drivers)"
+contains "edited drivers: today's ping line is unchanged" "$OUT" "Driver [pw]: managed Playwright (zero-config) — OK"
+contains "edited drivers: a missing plugin is a warning" "$OUT" "claude plugin install playwright@claude-plugins-official"
+check "edited drivers: nothing installed, agent-browser not started" "$(grep -cE 'plugin install|^npm|^npx|^agent-browser' "$LOG")" "0"
+mv "$BIN/claude" "$WORK/claude.off"
+OUT="$(pf)"; RC=$?
+check "claude not on PATH never fails the run" "$RC" "0"
+mv "$WORK/claude.off" "$BIN/claude"
+
+cfg "{$URL,\"drivers\":[{\"id\":\"managed\",\"server\":\"playwright\",\"preset\":\"managed\"}]}"; : > "$LOG"
+OUT="$(pf)"; RC=$?
+check "bootstrap config: exits 0" "$RC" "0"
+contains "bootstrap config: driver" "$OUT" "Browser driver: both (bootstrap-default)"
+contains "bootstrap config: migration notice" "$OUT" "This project has no browser.driver setting"
+contains "bootstrap config: agent-browser named" "$OUT" "agent-browser 0.45.1"
+not_contains "bootstrap config: no Playwright ping line" "$OUT" "managed Playwright (zero-config)"
+not_contains "bootstrap config: the save-session warning is Playwright's only" "$OUT" "save-session:"
+contains "bootstrap config: the browser was really started" "$(cat "$LOG")" "open about:blank"
+
+cfg "{$URL,\"browser\":{\"driver\":\"agent-browser\"}}"
+OUT="$(pf)"
+contains "explicit agent-browser" "$OUT" "Browser driver: agent-browser (config)"
+not_contains "explicit: no notice" "$OUT" "This project has no browser.driver"
+
+mkdir -p "$WORK/proj/.qa/runs/old"; echo old > "$WORK/proj/.qa/runs/latest"
+printf '{"browser":{"driver":"playwright"}}' > "$WORK/proj/.qa/runs/old/effective-config.json"
+OUT="$(pf)"
+contains "a previous run's leftover pointer does not decide this run's driver" "$OUT" "Browser driver: agent-browser (config)"
+OUT="$(pf QA_RUN_ID=old)"
+contains "QA_RUN_ID names the run whose effective config is used" "$OUT" "Browser driver: playwright (config)"
+rm -rf "$WORK/proj/.qa/runs"
+
+cfg "{$URL,\"browser\":{\"driver\":\"selenium\"}}"
+OUT="$(pf)"; RC=$?
+check "invalid browser.driver aborts" "$RC" "1"
+contains "invalid browser.driver: says why" "$OUT" 'browser.driver "selenium" is not valid'
+
+cfg "{$URL}"; mv "$BIN/agent-browser" "$WORK/ab.off"
+OUT="$(pf)"; RC=$?
+check "a failed install aborts" "$RC" "1"
+contains "a failed install shows the command" "$OUT" "npm install --ignore-scripts"
+contains "a failed install shows the error" "$OUT" "registry says no"
+not_contains "a failed install never reaches the final verdict" "$OUT" "Pre-flight complete"
+cfg "{$URL,\"browser\":{\"autoInstall\":false}}"; : > "$LOG"
+OUT="$(pf)"; RC=$?
+check "autoInstall:false with a missing driver aborts" "$RC$(grep -c '^npm' "$LOG")" "10"
+contains "autoInstall:false prints the command" "$OUT" "agent-browser@0.45.1"
+mv "$WORK/ab.off" "$BIN/agent-browser"
+
+printf '[{"id":"playwright@claude-plugins-official","enabled":true}]' > "$WORK/plugins-after.json"
+export WORK
+fake claude 'case "$*" in *install*) : > "$WORK/installed" ;; *list*) if [ -f "$WORK/installed" ]; then cat "$WORK/plugins-after.json"; else echo "[]"; fi ;; esac'
+cfg "{$URL,\"browser\":{\"driver\":\"playwright\"}}"
+OUT="$(pf)"; RC=$?
+check "Playwright chosen, plugin just installed: stops" "$RC" "1"
+contains "and asks for a restart" "$OUT" "Restart the session"
+OUT="$(pf)"; RC=$?
+check "after the restart: runs" "$RC" "0"
+not_contains "after the restart: no plugin remark" "$OUT" "plugin"
+contains "driver playwright keeps the save-session check" "$OUT" "save-session: absent"
+
+cfg "{$BASE}"
+OUT="$(pf PATH="$NONODE")"; RC=$?
+check "without node: still exits 0" "$RC" "0"
+contains "without node: warns that the driver was not checked" "$OUT" "node not found"
+contains "without node: the save-session check still runs" "$OUT" "save-session: absent"
+
+mkdir -p "$WORK/alone/.agents/skills/driving-browser-qa/scripts"; cp "$PF" "$WORK/alone/.agents/skills/driving-browser-qa/scripts/"
+OUT="$(PF_AT="$WORK/alone/.agents/skills/driving-browser-qa/scripts/preflight.sh" pf)"; RC=$?
+check "skills copied without the engine's scripts/: exits 0" "$RC" "0"
+contains "skills copied without the engine's scripts/: warns" "$OUT" "scripts/browser not found"
+OUT="$(PF_AT="$WORK/alone/.agents/skills/driving-browser-qa/scripts/preflight.sh" pf CLAUDE_PLUGIN_ROOT="$HERE/../..")"
+contains "CLAUDE_PLUGIN_ROOT is the fallback" "$OUT" "Browser driver: playwright (edited-drivers)"
+ln -s "$(cd "$HERE/../.." && pwd)/skills" "$WORK/linked"
+OUT="$(PF_AT="$WORK/linked/driving-browser-qa/scripts/preflight.sh" pf)"
+contains "a linked skills directory finds the engine" "$OUT" "Browser driver: playwright (edited-drivers)"
+
+kill "$SRV_PID" 2>/dev/null; wait "$SRV_PID" 2>/dev/null; SRV_PID=""
+cfg "{$URL}"; mv "$BIN/agent-browser" "$WORK/ab.off"; : > "$LOG"
+OUT="$(pf)"; RC=$?
+check "a dead app never triggers an install" "$(wc -l < "$LOG" | tr -d ' ')" "0"
 check "dead app -> preflight aborts non-zero" "$([[ $RC -ne 0 ]] && echo nonzero)" "nonzero"
 
 echo "---"; echo "PASS=$PASS FAIL=$FAIL"; [[ "$FAIL" -eq 0 ]]
