@@ -8,6 +8,40 @@ and **qa-kit** (the step-gated process shell). Releases are git tags `{plugin-na
 
 ## qa-e2e-pilot (engine)
 
+### v0.13.0 — 2026-12-28 · "Any browser driver, the same gates"
+
+Design in [ADR-0038](./docs/adr/0038-browser-driver-layer.md).
+
+**Added**
+
+- **agent-browser is a browser driver.** `scripts/browser.sh <capability> '<json>'` runs it under the
+  engine's own `browser_*` names. The command runs the live gates and records the evidence itself.
+- **`browser.driver`**: `both` (default), `agent-browser` or `playwright`. `both` uses Playwright only
+  for dropping external files or data, on the same page. A project that edited its `drivers[]` and has
+  no `browser.driver` stays on Playwright.
+- **Automatic install.** Pre-flight says which driver the run uses and installs what is missing, in the
+  kit's own folder. `browser.autoInstall: false` prints the commands instead.
+- **Live gates and a live record on Codex, Pi and opencode** for agent-browser runs, with no hooks.
+- **The independent action log (Check 0) without setup** on agent-browser: `browser.sh session-log`.
+- **Visible and attached browsers**: `open-session --headed` and `--attach`.
+- **The runtime scripts ship with the Codex, Pi and opencode installs and with `install.sh --copy`.**
+  Before, the skills there called scripts that were not installed.
+
+**Changed**
+
+- The Playwright MCP server for Codex, Pi and opencode is pinned to 0.0.88 and uses Playwright's own
+  Chromium, so Google Chrome is not needed. Add `"--browser", "chromium"` to an existing entry.
+- During a run on Claude Code, a raw `agent-browser` shell command is refused. Use `browser.sh`.
+
+**Fixed (older faults)**
+
+- `observe.js` no longer stores the value of password-like fields.
+- `ux-detectors.js` and `overlay-stack.js` are no longer refused by the live gate.
+- `click-by-text.js` is no longer refused either. A comment in it looked like a click to the gate.
+- `session-preflight.sh` now finds the log where the Playwright server writes it
+  (`.playwright-mcp/session-*/session.md`). Before, it looked one folder too high, so Codex, Pi and
+  opencode runs got no toolstream unless `QA_SESSION_LOG` was set.
+
 ### v0.12.5 — 2026-11-29 · "The census sees buttons and forms"
 
 **Fixed**
@@ -693,6 +727,16 @@ The headline release: the engine now tells the truth about its own accuracy.
 ---
 
 ## qa-kit (process shell)
+
+### v0.8.0 — 2026-12-28 · "The clicks on either driver"
+
+Needs engine `~0.13.0`.
+
+**Changed**
+
+- **The ClickUp clicks of `/qa-tracker` use the project's browser driver.** On agent-browser they run in
+  a visible window and in a session of their own (`clicks`), which is closed at the end. On Playwright
+  they work as before. The safety rules are the same: the person signs in, and no sign-in is saved.
 
 ### v0.7.0 — 2026-11-29 · "Bugs for developers and for the business"
 

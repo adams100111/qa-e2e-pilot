@@ -18,14 +18,14 @@ _Avoid_: pass, campaign, session (session means something else here).
 
 **Backend**:
 The application server and data layer under test — its endpoints, services, source-of-truth formulas, and database. The thing whose persisted and computed state a criterion is checked against.
-_Avoid_: server, API (an API is one surface of the backend). Never use "backend" for a browser-MCP server — that is a **Driver**.
+_Avoid_: server, API (an API is one surface of the backend). Never use "backend" for a browser provider — that is a **Driver**.
 
 **Driver**:
-A configured browser provider in the pool that supplies sessions. **Default = a managed Playwright-MCP browser** (zero-config, any OS). **Attended CDP** — attaching to your own logged-in Chrome — is an opt-in driver chosen by a **platform preset** (`managed` | `windows+wsl` | `windows` | `wsl` | `linux` | `mac`) that resolves the CDP endpoint/host. Enumerated and pinged at pre-flight.
+A browser provider that supplies sessions: **agent-browser** (through `scripts/browser.sh`) or the **Playwright MCP**. `browser.driver` chooses: `both` (default: agent-browser, with Playwright for what it cannot do), `agent-browser` or `playwright`. It is resolved once, at pre-flight, for the whole run (ADR-0038). By default the driver starts its own managed browser. **Attended CDP** — attaching to your own logged-in Chrome — is an opt-in driver chosen by a **platform preset** (`managed` | `windows+wsl` | `windows` | `wsl` | `linux` | `mac`) that resolves the CDP endpoint/host. Enumerated and pinged at pre-flight.
 _Avoid_: backend, browser (one driver can host many sessions).
 
 **Session**:
-One isolated browser context a single criterion runs in, spawned by a Driver. Persisted via storageState so auth survives.
+One isolated browser state (cookies, storage, pages) that criteria run in, supplied by a Driver. Sign-in is loaded and saved as storageState. On agent-browser a run has one session, `main`. A **lane** is an extra named session for an independent read-only row or a race row.
 _Avoid_: tab, window, run.
 
 **Baking**:
@@ -330,7 +330,7 @@ _Avoid_: ticket id, ext_key.
 
 ## Flagged ambiguities
 
-- **"backend"** previously named two things: the app under test, and a browser-MCP pool entry. Resolved: **Backend** = app under test only; a pool entry is a **Driver**, and the browser context it spawns is a **Session**.
+- **"backend"** previously named two things: the app under test, and a browser provider in the pool. Resolved: **Backend** = app under test only; a pool entry is a **Driver**, and the isolated browser state it supplies is a **Session**.
 - **"step"** names two things across the two plugins. In the engine, **Step** = one within-criterion verification layer (drive/bake/recompute/probe). In **qa-kit**, a "step" is a whole gated **process stage** of the spine (constitution → spec → scenarios → analyze → run). They are different scales; write **"qa-kit step"** / "process step" vs the within-criterion **Step** whenever context could confuse them. (Neither is a **phase** — a phase is a stage of the engine's Run pipeline.)
 
 ## Example dialogue

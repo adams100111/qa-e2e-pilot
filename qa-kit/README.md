@@ -8,8 +8,8 @@ recomputation, probing, verdicts, evidence). qa-kit adds the *process*, not new 
 ## Install (Claude)
 
 Enable the `qa-kit` entry from this repo's marketplace. Its `plugin.json` declares
-`"dependencies": [{ "name": "qa-e2e-pilot", "version": "~0.12.0" }]`, so the engine is co-installed
-at the highest `qa-e2e-pilot--v0.12.x` git tag (qa-kit 0.3.0 relies on the engine's 0.12 gates,
+`"dependencies": [{ "name": "qa-e2e-pilot", "version": "~0.13.0" }]`, so the engine is co-installed
+at the highest `qa-e2e-pilot--v0.13.x` git tag (qa-kit 0.8.0 uses the engine's 0.13 browser command and its 0.12 gates,
 census and journeys; the constraint resolves only against those release tags). qa-kit reuses the engine's skills by
 qualified slug (`/qa-e2e-pilot:<skill>`) and bundles its own scripts under `qa-kit/scripts/`. The engine
 installs standalone and unchanged.
