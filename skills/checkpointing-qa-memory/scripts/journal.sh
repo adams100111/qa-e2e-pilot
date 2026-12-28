@@ -337,11 +337,12 @@ if not isinstance(ev, str) or len(ev) == 0:
   # checkpoint.sh sets QA_JOURNAL_STARTED_LATE when it opens the journal of a run that was under way.
   local owner=""
   [[ -f "${QA_BASE}/.session-owner" ]] && IFS= read -r owner < "${QA_BASE}/.session-owner"
-  if [[ -z "$child" && "$owner" != "$run_id" ]] && command -v node >/dev/null 2>&1; then
-    local here="${BASH_SOURCE[0]%/*}" late=""
+  if [[ -z "$child" ]] && [[ "$owner" != "$run_id" || ! -s "$file" ]] && command -v node >/dev/null 2>&1; then
+    local here="${BASH_SOURCE[0]%/*}" late="" fresh=""
+    [[ -s "$file" ]] || fresh="--fresh"   # also when a run is started again under the same id
     [[ "$here" == "${BASH_SOURCE[0]}" ]] && here="."
     [[ "${QA_JOURNAL_STARTED_LATE:-}" == 1 ]] && late="--late"
-    QA_BASE="$QA_BASE" node "${here}/../../../scripts/session-log.js" "$run_id" --mark $late 2>/dev/null \
+    QA_BASE="$QA_BASE" node "${here}/../../../scripts/session-log.js" "$run_id" --mark $late $fresh 2>/dev/null \
       || echo "NOTE: could not mark the Playwright session logs for run '${run_id}'." >&2
   fi
 

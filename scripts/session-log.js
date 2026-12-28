@@ -2,7 +2,8 @@
 /*
  * session-log.js <run-id>            the Playwright session log (--save-session) that belongs to a run
  * session-log.js <run-id> --events   the calls in it that were made during the run, as toolstream events
- * session-log.js <run-id> --mark     this run is active from now on (--late: it already was for a while)
+ * session-log.js <run-id> --mark     this run is active from now on (--late: it already was for a while;
+ *                                    --fresh: its journal begins here, so earlier marks are an earlier try's)
  *
  * Used by session-preflight.sh, which derives the toolstream, and by checkpoint.sh, which says whether
  * there is a capture channel. One answer for both: when they differ, a run is called verified on a log
@@ -40,8 +41,8 @@ function marks() {
   for (const l of text.split('\n')) { if (!l) continue; try { const m = JSON.parse(l); if (m && m.run && m.logs) out.push(m); else out.push({ run: null, logs: {} }); } catch (e) { out.push({ run: null, logs: {} }); } }
   return out;
 }
-function mark(id, late) {
-  const m = { run: id, at: Date.now(), late, logs: {} };
+function mark(id, late, fresh) {
+  const m = { run: id, at: Date.now(), late, fresh, logs: {} };
   for (const p of logs()) m.logs[path.resolve(p)] = file(p).size;
   fs.mkdirSync(BASE, { recursive: true });
   fs.appendFileSync(MARKS, JSON.stringify(m) + '\n');
@@ -59,7 +60,8 @@ function began(id) {
 
 // What was written to a log while the run was active, or null when that cannot be told.
 function part(id, p, explicit) {
-  const full = path.resolve(p), st = file(p), all = marks(), first = all.findIndex((m) => m.run === id);
+  const full = path.resolve(p), st = file(p), all = marks();
+  const begins = all.map((m) => m.run === id && m.fresh).lastIndexOf(true), first = begins < 0 ? all.findIndex((m) => m.run === id) : begins;
   const managed = full.startsWith(path.resolve('.playwright-mcp') + path.sep);
   // Length at a mark: a log that was not there yet had none. For a log elsewhere only its age can tell.
   const at = (m) => (Number.isFinite(m.logs[full]) ? m.logs[full] : managed || m.at < (st.birthtimeMs || 0) ? 0 : NaN);
@@ -73,7 +75,7 @@ function part(id, p, explicit) {
     if (first < 0) return all.length ? null : fs.readFileSync(p, 'utf8');
   }
   const bytes = fs.readFileSync(p);
-  for (let i = 0; i < all.length; i++) {
+  for (let i = Math.max(first, 0); i < all.length; i++) {
     if (all[i].run !== id) continue;
     let next = i + 1; while (next < all.length && all[next].run === id) next++;
     const from = i === 0 && all[0].late ? 0 : at(all[i]), to = next < all.length ? at(all[next]) : bytes.length;
@@ -95,8 +97,8 @@ function resolve(id) {
 }
 
 const [id, mode] = process.argv.slice(2);
-if (!id) { process.stderr.write('usage: session-log.js <run-id> [--events|--mark [--late]]\n'); process.exit(2); }
-if (mode === '--mark') mark(id, process.argv[4] === '--late');
+if (!id) { process.stderr.write('usage: session-log.js <run-id> [--events|--mark [--late] [--fresh]]\n'); process.exit(2); }
+if (mode === '--mark') mark(id, process.argv.includes('--late'), process.argv.includes('--fresh'));
 else {
   const r = resolve(id);
   if (r) process.stdout.write(mode === '--events' ? r.events.map((e) => JSON.stringify(e) + '\n').join('') : r.path + '\n');

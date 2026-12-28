@@ -1502,7 +1502,7 @@ write_real_session_log "$CP7B_DIR/.playwright-mcp/session-17/session.md"
 ( cd "$CP7B_DIR" || exit 1; unset QA_SESSION_LOG QA_NETWORK_LOG; bash "$SCRIPT" cp7b C1 pass >/dev/null 2>&1 )
 check "CP7b: a session log in its own folder is a driver log" "$(cp_field "$CP7B_DIR" cp7b channel)" "driver-log"
 mkdir "$CP7B_DIR/.playwright-mcp/session-18"; echo '# session' > "$CP7B_DIR/.playwright-mcp/session-18/session.md"; touch -t 203001010000 "$CP7B_DIR/.playwright-mcp/session-18/session.md"
-rm -rf "$CP7B_DIR/.qa"   # another run beside the same log would make its owner unknown
+rm -rf "$CP7B_DIR/.qa"; mkdir -p "$CP7B_DIR/.qa/runs/cp7c"; echo '{}' > "$CP7B_DIR/.qa/runs/cp7c/run-manifest.json"; touch "$CP7B_DIR/.playwright-mcp/session-17/session.md"   # another run beside the same log would make its owner unknown
 ( cd "$CP7B_DIR" || exit 1; unset QA_SESSION_LOG QA_NETWORK_LOG; bash "$SCRIPT" cp7c C1 pass >/dev/null 2>&1; rm -f .qa/runs/cp7c/toolstream.jsonl; bash "${SCRIPT%/skills/*}/scripts/session-preflight.sh" cp7c > sp.out 2>&1 )
 check "CP7c: a newer log without calls does not hide the good one" "$(cp_field "$CP7B_DIR" cp7c channel)" "driver-log"
 check "CP7c: and session-preflight reads the same log" "$(grep -c "session-17/session.md" "$CP7B_DIR/sp.out")" "1"
@@ -1535,6 +1535,8 @@ check "CP7f: with no call of its own yet it had no capture" "$(cp_field "$CP7F_D
 check "CP7f: the late one has what came after its journal" "$(e_codes f3)" "c2"
 ( cd "$CP7F_DIR" || exit 1; cp "$E_LOG" old.md; sleep 0.05; bash "$EMIT" phase f4 verify >/dev/null; QA_SESSION_LOG=old.md bash "$SPF" f4 >/dev/null 2>&1 )
 check "CP7f: a named log from before the run is not its own" "$(e_codes f4)" ""
+( cd "$CP7F_DIR" || exit 1; unset QA_SESSION_LOG; bash "$EMIT" phase f5 verify >/dev/null; e_call try1; mv .qa/runs/f5 old-f5; bash "$EMIT" phase f5 verify >/dev/null; e_call try2; bash "$SPF" f5 >/dev/null 2>&1 )
+check "CP7f: a run started again under the same id does not get the first try's calls" "$(e_codes f5)" "try2"
 CP7E_DIR="$E_DIR"
 
 # --- CP7d: a log from before the run belongs to another run and is no capture of this one
