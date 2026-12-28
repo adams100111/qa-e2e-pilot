@@ -89,9 +89,9 @@ check "submit presses Enter" "$(calls 'select(.cmd=="press").rest|join("|")')" "
 b browser_fill_form '{"fields":[{"name":"Name","type":"textbox","target":"#n","value":"Z"},{"name":"Agree","type":"checkbox","target":"#c","value":"true"},{"name":"No","type":"checkbox","target":"#d","value":"false"},{"name":"Kind","type":"combobox","target":"#s","value":"Bee"}]}' >/dev/null
 check "fill_form checks" "$(calls 'select(.cmd=="check").rest[0]')" "#c"
 check "fill_form unchecks" "$(calls 'select(.cmd=="uncheck").rest[0]')" "#d"
-check "fill_form selects" "$(calls 'select(.cmd=="select").rest|join("|")')" "#s|--|Bee"
+check "fill_form selects" "$(calls 'select(.cmd=="select").rest|join("|")')" "--|#s|Bee"
 b browser_drag '{"startTarget":"#a","endTarget":"#b"}' >/dev/null; check "drag" "$(calls 'select(.cmd=="drag").rest|join(" ")')" "#a #b"
-b browser_file_upload '{"target":"#up","paths":["/x/y.txt"]}' >/dev/null; check "upload" "$(calls 'select(.cmd=="upload").rest|join("|")')" "#up|--|/x/y.txt"
+b browser_file_upload '{"target":"#up","paths":["/x/y.txt"]}' >/dev/null; check "upload" "$(calls 'select(.cmd=="upload").rest|join("|")')" "--|#up|/x/y.txt"
 b browser_resize '{"width":390,"height":844}' >/dev/null; check "resize" "$(calls 'select(.cmd=="set").rest|join(" ")')" "viewport 390 844"
 b browser_emulate_media '{"colorScheme":"dark"}' >/dev/null; check "media" "$(calls 'select(.cmd=="set").rest|join(" ")' | tail -1)" "media dark"
 b browser_wait_for '{"textGone":"Loading \"x\""}' >/dev/null; contains "textGone waits on a condition" "$(calls 'select(.cmd=="wait").rest|join(" ")')" '!document.body.innerText.includes("Loading \"x\"")'
@@ -132,6 +132,13 @@ bin "$(jq -Rs '{function: .}' "$ROOT/skills/driving-browser-qa/scripts/observe.j
 b browser_evaluate '{"function":"document.title"}' >/dev/null; check "a bare expression runs" "$?" 0
 b browser_evaluate '{"function":"(el) => el.textContent","target":"#dst"}' >/dev/null; contains "an element argument resolves by selector" "$(calls 'select(.cmd=="eval").stdin' )" 'document.querySelector("#dst")'
 SYN=0; while IFS= read -r l; do jq -r .stdin <<< "$l" | node -e 'new (require("vm").Script)(require("fs").readFileSync(0,"utf8"))' || SYN=1; done < <(jq -c 'select(.cmd=="eval")' "$FAKE_AB_DIR/calls.ndjson"); check "every generated script parses" "$SYN" 0
+
+fresh; b browser_navigate '{"url":"http://app.test/1"}' >/dev/null
+b browser_evaluate "{\"filename\":\"$ROOT/skills/detecting-visual-ux/scripts/ux-detectors.js\"}" >/dev/null; check "a shipped detector is read from its file and allowed" "$?" 0
+contains "its last statement is the result" "$(calls 'select(.cmd=="eval").stdin')" '"use strict";'
+b browser_evaluate "{\"filename\":\"$ROOT/skills/detecting-interaction-ux/scripts/overlay-stack.js\",\"then\":\"window.__overlayStack.extractOverlayStack()\"}" >/dev/null; check "a call after the file is allowed" "$?" 0
+b browser_evaluate "{\"filename\":\"$ROOT/skills/detecting-interaction-ux/scripts/overlay-stack.js\",\"then\":\"localStorage.setItem('a','b')\"}" >/dev/null; check "a write after the file is refused" "$?" 2
+b browser_evaluate '{"filename":"/nope.js"}' >/dev/null; check "a missing file is an error" "$?" 2
 
 # --- typed secrets -----------------------------------------------------------
 fresh; b browser_navigate '{"url":"http://app.test/1"}' >/dev/null
@@ -210,7 +217,17 @@ b browser_navigate '{"url":"http://app.test/1"}' >/dev/null; b browser_type '{"t
 check "saveSession:false leaves the step log off" "$(calls 'select(.glob["--capture"]!=null).cmd')" ""
 contains "and session-log says so" "$(b session-log)" "saveSession is false"
 
-# --- saved state -------------------------------------------------------------
+# --- visible window, someone's own browser ---
+fresh; b open-session --headed >/dev/null; b browser_navigate '{"url":"http://app.test/1"}' >/dev/null; check "--headed opens a window" "$(calls 'select(.cmd=="open").glob["--headed"]')" "true"
+fresh '{"browser":{"driver":"both"},"drivers":[{"id":"managed","server":"playwright","preset":"managed"},{"id":"mine","cdpEndpoint":"http://localhost:9222"}]}'
+b browser_navigate '{"url":"http://app.test/1"}' >/dev/null; check "a second, attended driver is not used by itself" "$(calls 'select(.cmd=="open").glob["--cdp"]')" "null"
+b open-session --attach >/dev/null; b browser_navigate '{"url":"http://app.test/1"}' >/dev/null; check "--attach uses it" "$(calls 'select(.cmd=="open").glob["--cdp"]' | tail -1)" "http://localhost:9222"
+fresh '{"browser":{"driver":"both"},"drivers":[{"id":"mine","cdpEndpoint":"http://localhost:9333"}]}'
+b browser_navigate '{"url":"http://app.test/1"}' >/dev/null; check "a first driver that attaches is used" "$(calls 'select(.cmd=="open").glob["--cdp"]')" "http://localhost:9333"
+fresh; b open-session --attach >/dev/null; check "--attach without such a driver is an error" "$?" 2
+
+# --- saved state ---
+fresh; b browser_navigate '{"url":"http://app.test/1"}' >/dev/null
 OUT="$(b save-state --out .qa/auth/s.json)"; contains "save-state prints the file" "$OUT" ".qa/auth/s.json"
 touch "$FAKE_AB_DIR/encrypt"; OUT="$(b save-state --out .qa/auth/t.json)"; contains "an encrypted file is reported by its real name" "$OUT" ".qa/auth/t.json.enc"
 

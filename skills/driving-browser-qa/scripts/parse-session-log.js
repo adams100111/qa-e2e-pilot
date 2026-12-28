@@ -51,7 +51,8 @@ const MUTATION_RE = new RegExp([
 // --- the engine's OWN read-only payloads: a content-addressed allowance ------
 // observe.js (this directory) is the sanctioned read-only observe payload
 // (ADR-0006); crawl-safety.js and form-inventory.js are the census crawl's
-// read-only payloads (ADR-0030). None changes the app's persisted/server state
+// read-only payloads (ADR-0030); ux-detectors.js and
+// overlay-stack.js read the DOM and register window.__qaUxDetect / window.__overlayStack. None changes the app's persisted/server state
 // or the DOM the user acts on, but observe.js and crawl-safety.js DO write
 // engine-owned globals that are syntactically a global write:
 // `window.__qaObserveInstalled = true`, `window.__qaObserve = ...`, a
@@ -82,7 +83,9 @@ const EXCISED = '\u0000';
 const SHIPPED_PAYLOADS = [
   path.join(__dirname, 'observe.js'),
   path.join(__dirname, '..', '..', 'taking-surface-census', 'scripts', 'crawl-safety.js'),
-  path.join(__dirname, '..', '..', 'taking-surface-census', 'scripts', 'form-inventory.js')
+  path.join(__dirname, '..', '..', 'taking-surface-census', 'scripts', 'form-inventory.js'),
+  path.join(__dirname, '..', '..', 'detecting-visual-ux', 'scripts', 'ux-detectors.js'),
+  path.join(__dirname, '..', '..', 'detecting-interaction-ux', 'scripts', 'overlay-stack.js')
 ];
 const SHIPPED_NORMS = SHIPPED_PAYLOADS.map(function (p) {
   try {

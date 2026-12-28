@@ -85,7 +85,9 @@ class Session {
       if (/session.?limit|max.?sessions|sessions are running|too many sessions/i.test(msg + ' ' + (reply.code || ''))) {
         throw new DriverError('no free browser session on this machine: ' + msg + '\nRun these rows one at a time in the main session, or wait for a slot. Do not close a session you did not open.', 3);
       }
-      throw new DriverError(msg);
+      const err = new DriverError(msg);
+      err.code = reply.code || (reply.data && reply.data.code) || '';
+      throw err;
     }
     return reply;
   }
@@ -124,14 +126,20 @@ class Session {
   }
 
   launchFlags() {
+    const see = this.rec.headed ? ['--headed'] : [];
     const f = this.stepLog ? ['--capture', 'flow', '--no-auto-dialog'] : ['--no-auto-dialog'];
     if (this.cdp) return f.concat(['--cdp', this.cdp, '--pin-tab']);
-    return this.rec.state ? f.concat(['--state', path.resolve(this.rec.state)]) : f;
+    return f.concat(see, this.rec.state ? ['--state', path.resolve(this.rec.state)] : []);
   }
 
   open(url) {
     const fresh = !this.rec.open;
-    const r = this.send(['open', '--', url], fresh ? { launch: this.launchFlags() } : {});
+    let r;
+    try { r = this.send(['open', '--', url], fresh ? { launch: this.launchFlags() } : {}); } catch (e) {
+      // An attached session stays bound to the tab it last had, even after that tab is gone.
+      if (!fresh || !this.cdp || !(e.code === 'tab_gone' || /tab.*(gone|closed)|tab_gone/i.test(e.message))) throw e;
+      r = this.send(['tab', 'new', '--', url]);
+    }
     if (fresh) { this.rec.open = true; this.event('session-opened', { state: this.rec.state || undefined }); }
     this.rec.url = (r.data && r.data.url) || url;
     return r;

@@ -4,7 +4,9 @@
 #
 # USAGE
 #   browser.sh <capability> [json | -] [--lane <name>]     '-' reads the JSON from stdin
-#   browser.sh open-session [--state <storageState.json>] [--lane <name>]
+#   browser.sh open-session [--state <storageState.json>] [--headed] [--attach] [--lane <name>]
+#                                            --headed: a window the person can see; --attach: the open browser
+#                                            a drivers[] entry points to (used without asking when it is the first)
 #   browser.sh save-state --out <file> [--lane <name>]
 #   browser.sh session-log [--lane <name>]                 write the independent step log, print its path and count
 #   browser.sh close-run                                   close every session this run opened, and no other

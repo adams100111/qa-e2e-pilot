@@ -34,7 +34,7 @@ BOOT='{"id":"managed","server":"playwright","preset":"managed"}'
 check "no config file -> both, default" "$(r "$DS")" "both|default"
 check "no config file -> nothing to migrate, no notice" "$(r 'd.notice')" "null"
 check "result has exactly the agreed keys" "$(r 'Object.keys(d).sort().join(",")')" \
-  "agentBrowserPath,autoInstall,cdpEndpoint,driver,notice,source"
+  "agentBrowserPath,attach,autoInstall,cdpEndpoint,driver,notice,source"
 check "autoInstall defaults to true" "$(r 'd.autoInstall')" "true"
 check "agentBrowserPath defaults to empty" "$(r 'd.agentBrowserPath')" ""
 check "cdpEndpoint defaults to null" "$(r 'd.cdpEndpoint')" "null"

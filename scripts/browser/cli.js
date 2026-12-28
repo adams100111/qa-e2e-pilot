@@ -24,7 +24,8 @@ const refuse = (m) => { throw new DriverError(m, 2); };
 function parse(argv) {
   const o = { verb: argv[0] || '', json: undefined, flags: {} };
   for (let i = 1; i < argv.length; i++) {
-    if (/^--(lane|state|out)$/.test(argv[i])) { if (argv[i + 1] === undefined) refuse(argv[i] + ' needs a value'); o.flags[argv[i].slice(2)] = argv[++i]; }
+    if (/^--(headed|attach)$/.test(argv[i])) o.flags[argv[i].slice(2)] = true;
+    else if (/^--(lane|state|out)$/.test(argv[i])) { if (argv[i + 1] === undefined) refuse(argv[i] + ' needs a value'); o.flags[argv[i].slice(2)] = argv[++i]; }
     else if (o.json === undefined && !/^--/.test(argv[i])) o.json = argv[i];
     else if (o.verb in NEVER) continue;
     else refuse('unknown argument "' + argv[i] + '"');
@@ -48,14 +49,14 @@ function stepLog(run) {
   return true;
 }
 
-function binary(cfg) {
+function binary(cfg, headed) {
   if (process.env.QA_BROWSER_BIN) return { path: process.env.QA_BROWSER_BIN, env: {} };
   const install = require('./install.js');
-  let found = install.findAgentBrowser(cfg, process.env);
+  let found = install.findAgentBrowser(cfg, process.env, { headed });
   if (!found) {
-    const r = install.ensure(cfg, process.env, {});
+    const r = install.ensure(cfg, process.env, { headed });
     if (!r.ok) throw new DriverError(r.message, 4);
-    found = install.findAgentBrowser(cfg, process.env);
+    found = install.findAgentBrowser(cfg, process.env, { headed });
   }
   if (!found) throw new DriverError('agent-browser is not available. Run: scripts/browser.sh ensure', 4);
   return found;
@@ -182,8 +183,26 @@ async function main() {
     try { args = JSON.parse(o.json === '-' ? fs.readFileSync(0, 'utf8') : (o.json || '{}')); } catch (e) { refuse('the arguments are not valid JSON (' + e.message + ')'); }
     if (!args || typeof args !== 'object' || Array.isArray(args)) refuse('the arguments must be a JSON object');
   }
-  const run = activeRun(), bin = binary(cfg);
-  const session = (l) => new Session({ dir: run.dir, runId: run.id, lane: l, bin: bin.path, env: bin.env, cdp: cfg.cdpEndpoint, stepLog: stepLog(run) });
+  // Read a payload from its file, so a shipped script is never retyped; "then" is run after it.
+  if (o.verb === 'browser_evaluate' && args.filename !== undefined) {
+    let src;
+    try { src = fs.readFileSync(args.filename, 'utf8'); } catch (e) { refuse('"filename" could not be read: ' + e.message); }
+    args = Object.assign({ function: src + (args.then ? '\n;' + args.then : '') }, args.target === undefined ? {} : { target: args.target });
+  }
+  const run = activeRun(), log = stepLog(run), bins = {};
+  const session = (l) => {
+    const s = new Session({ dir: run.dir, runId: run.id, lane: l, bin: '', stepLog: log });
+    if (o.verb === 'open-session') Object.assign(s.rec.open ? s.next = {} : s.rec, { headed: !!o.flags.headed, attach: !!o.flags.attach });
+    const headed = !!(s.next || s.rec).headed;
+    const b = bins[headed] = bins[headed] || binary(cfg, headed);
+    s.bin = b.path; s.extraEnv = b.env;
+    // Someone's own browser is used only when it is the project's first driver or was asked for.
+    if (cfg.attach || (s.next || s.rec).attach) {
+      if (!cfg.cdpEndpoint) refuse('no driver in drivers[] attaches to an open browser');
+      s.cdp = cfg.cdpEndpoint;
+    }
+    return s;
+  };
 
   if (o.verb === 'close-run') {
     const closed = lanes(run).map(session).filter((s) => leave(s, run)).map((s) => s.rec.name);
@@ -194,7 +213,7 @@ async function main() {
     if (o.verb === 'open-session') {
       const st = o.flags.state || '';
       if (st && !fs.existsSync(st)) refuse('the storageState file ' + st + ' does not exist');
-      leave(s, run); s.rec.state = st; s.rec.url = '';
+      leave(s, run); Object.assign(s.rec, s.next || {}); s.rec.state = st; s.rec.url = '';
       process.stdout.write('Ready. The session ' + s.rec.name + ' opens at the next browser_navigate' + (st ? ' with ' + st : '') + '.\n'); return;
     }
     if (o.verb === 'session-log') {

@@ -55,6 +55,9 @@ function script(src, sel) {
   const parses = (code) => { try { new vm.Script(code); return true; } catch (e) { return false; } };
   const el = sel ? 'document.querySelector(' + JSON.stringify(sel) + ')' : 'undefined';
   if (parses('(' + src + '\n)')) return '((v) => typeof v === "function" ? v(' + el + ') : v)((' + src + '\n))';
+  // A file whose value is its last statement (ux-detectors.js). A strict block keeps its names out of the page.
+  const block = '"use strict";\n{\n' + src + '\n}';
+  if (!sel && parses(block)) return block;
   if (parses('(function (element) {' + src + '\n})')) return '((element) => {' + src + '\n})(' + el + ')';
   if (parses('(async function (element) {' + src + '\n})')) return '(async (element) => {' + src + '\n})(' + el + ')';
   return refuse('the evaluate payload is not valid JavaScript');
@@ -145,7 +148,7 @@ const caps = {
     s.rec.marks.act = requests(s).length;
     for (const p of plan) {
       if (p.type === 'checkbox' || p.type === 'radio') s.send([/^(true|1|on|yes|checked)$/i.test(p.v.text) ? 'check' : 'uncheck', p.sel]);
-      else if (p.type === 'combobox') s.send(['select', p.sel, '--', p.v.text]);
+      else if (p.type === 'combobox') s.send(['select', '--', p.sel, p.v.text]);
       else {
         if (fieldIsSecret(s, p.sel)) p.v.secret = true;
         if (p.v.secret) p.f.__secret = true;
@@ -160,7 +163,7 @@ const caps = {
   },
   browser_select_option(s, a) {
     if (!Array.isArray(a.values) || !a.values.length) refuse('"values" must be a list');
-    return act(s, ['select', target(a), '--'].concat(a.values.map(String)));
+    return act(s, ['select', '--', target(a)].concat(a.values.map(String)));
   },
   browser_hover(s, a) { return act(s, ['hover', target(a)]); },
   browser_drag(s, a) {
@@ -170,7 +173,7 @@ const caps = {
   browser_file_upload(s, a) {
     if (!Array.isArray(a.paths) || !a.paths.length) refuse('"paths" must be a list of files');
     if (a.target === undefined && a.ref === undefined && a.selector === undefined) refuse('"target" is required: the ref or selector of the file input');
-    return act(s, ['upload', target(a), '--'].concat(a.paths.map(String)));
+    return act(s, ['upload', '--', target(a)].concat(a.paths.map(String)));
   },
   browser_handle_dialog(s, a) {
     if (typeof a.accept !== 'boolean') refuse('"accept" must be true or false');
@@ -180,6 +183,7 @@ const caps = {
     return [a.accept ? 'Accepted' : 'Dismissed'].concat(settle(s)).join('\n');
   },
   browser_evaluate(s, a) {
+    if (a.filename !== undefined) refuse('"filename" could not be read');
     const src = str(a.function !== undefined ? a.function : (a.code !== undefined ? a.code : a.expression), 'function');
     const t = a.target !== undefined ? a.target : (a.ref !== undefined ? a.ref : a.selector);
     if (t !== undefined && /^@?e\d+$/.test(t)) refuse('evaluate takes a CSS selector as its target, not a ref');
