@@ -18,7 +18,7 @@ checkpoints and verify gates keep working.
 | Evidence | `toolstream.sh`, `provenance.sh`, `record-evidence.sh`, `screenshot-evidence.sh`, `write-probe-gate.js` | Match on the `browser_*` suffix; findings are read from the Playwright response text |
 | Verify | `qa-verify.sh`, `checkpoint.sh`, `session-preflight.sh`, `check-action-trace.js`, `parse-session-log.js`, `session-to-toolstream.js` | Same suffixes, plus the `.playwright-mcp/` session log and HAR |
 | Setup | `preflight.sh`, `init-config.sh`, `check-prereqs.sh`, `.qa/config.json.example` | Default driver is `playwright`; checks for `--save-session` |
-| Skills and docs | 12 skills that name browser tools, `driver-capabilities.md`, `extending-drivers.md`, `CONTEXT.md`, install docs | Tool names in prose |
+| Skills and docs | 13 skills that name browser tools, `driver-capabilities.md`, `extending-drivers.md`, `CONTEXT.md`, install docs | Tool names in prose |
 | qa-kit | `harness-profiles.qakit.json`, `build-qakit-adapter.sh`, `/qa-tracker` | The `{{BROWSER_TOOLS}}` text only |
 
 `.mcp.json` is empty and stays empty: tools from an MCP server bundled in this plugin did not resolve
