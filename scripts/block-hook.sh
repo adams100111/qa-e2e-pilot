@@ -149,10 +149,40 @@ for line in open(sys.argv[1]):
   return 0
 }
 
+raw_browser_gate() {
+  local run_id tsf command
+  run_id="$(tr -d '[:space:]' < .qa/runs/latest 2>/dev/null || true)"
+  [[ -z "$run_id" ]] && return 0
+  case "$run_id" in */*|*\\*|*..*|-*) return 0 ;; esac
+  tsf=".qa/runs/${run_id}/toolstream.jsonl"
+  grep -q '"tool":"agent-browser__browser_' "$tsf" 2>/dev/null || return 0
+  # Same live-run rule as the load-window gate: a finished run must not gate later work.
+  local stale_min="${QA_LOAD_WINDOW_STALE_MIN:-120}"
+  [[ "$stale_min" =~ ^[0-9]+$ ]] || stale_min=120
+  [[ -n "$(find "$tsf" -mmin "-${stale_min}" 2>/dev/null)" ]] || return 0
+  has_node || { warn "node not available, cannot read the command, fail-open (allow)"; return 0; }
+  if has_jq; then
+    command="$(jq -r '.command // empty' <<< "$1" 2>/dev/null)"
+  else
+    command="$(python3 -c 'import json,sys; print(json.loads(sys.stdin.read()).get("command") or "")' <<< "$1" 2>/dev/null)"
+  fi
+  printf '%s' "$command" | node "${ROOT}/scripts/browser/raw-command.js" 2>/dev/null
+  # Exit 1 is the script's own answer; a crash must not deny, so it is confirmed to load first.
+  if [[ "${PIPESTATUS[1]}" -eq 1 ]] && node -e 'require(process.argv[1])' "${ROOT}/scripts/browser/raw-command.js" 2>/dev/null; then
+    deny "a QA run is driving the browser, and a direct agent-browser call is not recorded or checked. Use scripts/browser.sh with the capability name (for example browser_click). To look something up, agent-browser skills and --help are allowed"
+  fi
+  return 0
+}
+
 main() {
   local input
   input="$(cat 2>/dev/null || true)"
   [[ -z "$input" ]] && { warn "empty stdin, fail-open (allow)"; return 0; }
+  # This hook sees every Bash call: leave at once when it cannot concern the browser.
+  case "$input" in
+    *agent-browser*|*browser_*) ;;
+    *) return 0 ;;
+  esac
 
   if has_jq; then
     jq -e . >/dev/null 2>&1 <<< "$input" || { warn "stdin is not valid JSON, fail-open (allow)"; return 0; }
@@ -173,6 +203,13 @@ main() {
   fi
   [[ -z "${tool_name:-}" ]] && { warn "stdin has no tool_name, fail-open (allow)"; return 0; }
   [[ -z "${tool_input:-}" ]] && tool_input="{}"
+
+  # Bash -- a raw agent-browser call during a run that drives the browser through scripts/browser.sh
+  # (ADR-0038). It would act on the page without a record, past every gate below.
+  if [[ "$tool_name" == "Bash" ]]; then
+    raw_browser_gate "$tool_input"
+    return 0
+  fi
 
   # browser_run_code_unsafe -- ALWAYS denied, ANY payload, no classification
   # needed (it is RCE-equivalent Playwright-server code, not app-page JS the

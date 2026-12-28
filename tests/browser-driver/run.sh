@@ -97,7 +97,9 @@ b browser_emulate_media '{"colorScheme":"dark"}' >/dev/null; check "media" "$(ca
 b browser_wait_for '{"textGone":"Loading \"x\""}' >/dev/null; contains "textGone waits on a condition" "$(calls 'select(.cmd=="wait").rest|join(" ")')" '!document.body.innerText.includes("Loading \"x\"")'
 b browser_wait_for '{"time":2}' >/dev/null; check "time is in seconds" "$(calls 'select(.cmd=="wait").rest|join(" ")' | tail -1)" "2000"
 touch "$FAKE_AB_DIR/dialog"; OUT="$(b browser_click '{"target":"#del"}')"; contains "an open dialog is reported with its text" "$OUT" "Delete it?"
-b browser_handle_dialog '{"accept":false}' >/dev/null; check "dialog accept:false dismisses" "$(calls 'select(.cmd=="dialog" and .rest[0]!="status").rest[0]')" "dismiss"
+b browser_snapshot '{}' >/dev/null; check "nothing else runs while a dialog is open" "$?" 1
+b browser_handle_dialog '{"accept":false}' >/dev/null; b browser_snapshot '{}' >/dev/null; check "and work goes on once it is answered" "$?" 0
+check "dialog accept:false dismisses" "$(calls 'select(.cmd=="dialog" and .rest[0]!="status").rest[0]')" "dismiss"
 OUT="$(b browser_tabs '{"action":"list"}')"; contains "tabs are listed by index" "$OUT" "1: (current)"
 b browser_tabs '{"action":"select","index":0}' >/dev/null; check "tab index maps to the tab id" "$(calls 'select(.cmd=="tab" and .rest[0]!="list").rest[0]' | tail -1)" "t1"
 echo '{"click":"Element is disabled"}' > "$FAKE_AB_DIR/fail.json"; N="$(TS | wc -l)"
@@ -202,6 +204,11 @@ OUT="$(node "$ROOT/skills/checkpointing-qa-memory/scripts/check-action-trace.js"
 contains "with its reason" "$OUT" "concealed workaround"
 b close-run >/dev/null; b browser_network_requests '{}' >/dev/null 2>&1; b browser_navigate '{"url":"http://app.test/9"}' >/dev/null
 check "the log survives a closed session" "$(( $(jq -r .count <<< "$(b session-log)") > N ))" "1"
+
+fresh '{"baseUrl":"http://app.test","browser":{"driver":"both"},"humanInteraction":{"saveSession":false}}'
+b browser_navigate '{"url":"http://app.test/1"}' >/dev/null; b browser_type '{"target":"#n","text":"x"}' >/dev/null; check "works without the step log" "$?" 0
+check "saveSession:false leaves the step log off" "$(calls 'select(.glob["--capture"]!=null).cmd')" ""
+contains "and session-log says so" "$(b session-log)" "saveSession is false"
 
 # --- saved state -------------------------------------------------------------
 OUT="$(b save-state --out .qa/auth/s.json)"; contains "save-state prints the file" "$OUT" ".qa/auth/s.json"

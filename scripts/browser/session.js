@@ -12,7 +12,10 @@
  * STEP NUMBERS: with `--capture flow` the agent-browser daemon keeps its own ordered log of every
  * command it ran, and each reply says which step it was (`recorded.seq`). The steps this file caused
  * are kept as `calls`. A step in the daemon's log that is not in `calls` was made by someone else:
- * that is what makes the log an independent check on the acts a run reports.
+ * that is what makes the log an independent check on the acts a run reports. It follows
+ * humanInteraction.saveSession, like Playwright's --save-session. KNOWN LIMIT (agent-browser 0.45.1,
+ * measured): with the log on, each command waits 30 seconds while a page dialog is open, because the
+ * daemon reads the blocked page for its log and that wait is fixed. The act and the answer still work.
  */
 const fs = require('fs');
 const path = require('path');
@@ -30,6 +33,7 @@ class Session {
     this.bin = opts.bin;
     this.extraEnv = opts.env || {};
     this.cdp = opts.cdp || '';
+    this.stepLog = opts.stepLog !== false;
     this.file = path.join(this.dir, 'browser-session-' + this.lane + '.json');
     this.logFile = path.join(this.dir, 'browser-steps-' + this.lane + '.json');
     const hash = crypto.createHash('sha256').update(process.cwd() + '\0' + opts.runId).digest('hex').slice(0, 8);
@@ -95,9 +99,9 @@ class Session {
   // Several commands in one call, on stdin: values never appear in the process list. Batch rows carry
   // no step number, so the steps are claimed by label and order from the daemon's log.
   batch(cmds) {
-    const before = this.lastSeq();
+    const before = this.stepLog ? this.lastSeq() : 0;
     const rows = this.send(['batch'], { input: JSON.stringify(cmds) });
-    const steps = this.steps().filter((s) => s.seq > before);
+    const steps = this.stepLog ? this.steps().filter((s) => s.seq > before) : [];
     let at = 0;
     for (const c of cmds) {
       const verb = c[0] === 'get' ? 'getattribute ' + c[2] : c[0] + ' ' + c[1];
@@ -120,7 +124,7 @@ class Session {
   }
 
   launchFlags() {
-    const f = ['--capture', 'flow', '--no-auto-dialog'];
+    const f = this.stepLog ? ['--capture', 'flow', '--no-auto-dialog'] : ['--no-auto-dialog'];
     if (this.cdp) return f.concat(['--cdp', this.cdp, '--pin-tab']);
     return this.rec.state ? f.concat(['--state', path.resolve(this.rec.state)]) : f;
   }
@@ -136,6 +140,7 @@ class Session {
   // Turn the daemon's log into the independent log parse-session-log.js reads. Appends the steps not
   // written yet, so the file survives a session that is closed and opened again.
   harvest() {
+    if (!this.stepLog) return { steps: [] };
     let doc = { format: 'agent-browser-steps', steps: [] };
     if (fs.existsSync(this.logFile)) doc = JSON.parse(fs.readFileSync(this.logFile, 'utf8'));
     if (this.rec.open) {
@@ -158,13 +163,14 @@ class Session {
 
   // An act another tool made on this browser for us (the Playwright fallback): not in the daemon's log.
   external(command, url) {
+    if (!this.stepLog) return;
     const doc = this.harvest();
     doc.steps.push({ command, url, ok: true, ours: true, via: 'playwright' });
     fs.writeFileSync(this.logFile, JSON.stringify(doc, null, 1) + '\n');
   }
 
   // Forget a browser that is gone (closed by us, or lost).
-  reset() { Object.assign(this.rec, { open: false, marks: {}, calls: [], harvested: 0 }); }
+  reset() { Object.assign(this.rec, { open: false, dialog: false, marks: {}, calls: [], harvested: 0 }); }
 
   close() {
     if (!this.rec.open) return false;

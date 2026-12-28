@@ -71,8 +71,11 @@ function requests(s) {
 // once, so without this the next read can see the page before the reply arrived.
 function settle(s, reply) {
   const notes = [];
+  const open = (what) => { s.rec.dialog = true; return [what + '. Answer it with browser_handle_dialog.']; };
+  // While a dialog is open every other command waits, so nothing else is asked once one is known.
+  if (reply && reply.data && reply.data.dialogOpened) return open(String(reply.warning || 'A dialog is open').split(' — ')[0]);
   const d = s.send(['dialog', 'status']).data || {};
-  if (d.hasDialog) return ['A ' + d.type + ' dialog is open: "' + d.message + '". Answer it with browser_handle_dialog.'];
+  if (d.hasDialog) return open('A ' + d.type + ' dialog is open: "' + d.message + '"');
   const max = Number(process.env.QA_BROWSER_SETTLE_MS === undefined ? 3000 : process.env.QA_BROWSER_SETTLE_MS);
   const until = Date.now() + max;
   if (max > 0) {
@@ -173,6 +176,7 @@ const caps = {
     if (typeof a.accept !== 'boolean') refuse('"accept" must be true or false');
     if (a.accept) s.send(a.promptText === undefined ? ['dialog', 'accept'] : ['dialog', 'accept', '--', String(a.promptText)]);
     else s.send(['dialog', 'dismiss']);
+    s.rec.dialog = false;
     return [a.accept ? 'Accepted' : 'Dismissed'].concat(settle(s)).join('\n');
   },
   browser_evaluate(s, a) {

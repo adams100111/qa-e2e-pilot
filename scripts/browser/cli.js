@@ -40,6 +40,14 @@ function activeRun() {
   return { id, dir: path.join('.qa/runs', id) };
 }
 
+// humanInteraction.saveSession turns the independent action log on, for either driver (default on).
+function stepLog(run) {
+  for (const f of [path.join(run.dir, 'effective-config.json'), '.qa/config.json']) {
+    try { const h = JSON.parse(fs.readFileSync(f, 'utf8')).humanInteraction; if (h && typeof h.saveSession === 'boolean') return h.saveSession; } catch (e) { /* absent */ }
+  }
+  return true;
+}
+
 function binary(cfg) {
   if (process.env.QA_BROWSER_BIN) return { path: process.env.QA_BROWSER_BIN, env: {} };
   const install = require('./install.js');
@@ -175,7 +183,7 @@ async function main() {
     if (!args || typeof args !== 'object' || Array.isArray(args)) refuse('the arguments must be a JSON object');
   }
   const run = activeRun(), bin = binary(cfg);
-  const session = (l) => new Session({ dir: run.dir, runId: run.id, lane: l, bin: bin.path, env: bin.env, cdp: cfg.cdpEndpoint });
+  const session = (l) => new Session({ dir: run.dir, runId: run.id, lane: l, bin: bin.path, env: bin.env, cdp: cfg.cdpEndpoint, stepLog: stepLog(run) });
 
   if (o.verb === 'close-run') {
     const closed = lanes(run).map(session).filter((s) => leave(s, run)).map((s) => s.rec.name);
@@ -190,6 +198,7 @@ async function main() {
       process.stdout.write('Ready. The session ' + s.rec.name + ' opens at the next browser_navigate' + (st ? ' with ' + st : '') + '.\n'); return;
     }
     if (o.verb === 'session-log') {
+      if (!s.stepLog) { process.stdout.write(JSON.stringify({ path: '', count: 0, unavailable: 'humanInteraction.saveSession is false' }) + '\n'); return; }
       if (s.rec.open && !s.alive()) { s.reset(); s.event('session-lost', { url: s.rec.url }); }
       s.harvest();
       const count = require('../../skills/driving-browser-qa/scripts/parse-session-log.js').parse(fs.readFileSync(s.logFile, 'utf8')).length;
@@ -197,6 +206,7 @@ async function main() {
     }
     if (s.rec.open && !s.alive()) recover(s, run);
     if (!s.rec.open && o.verb !== 'browser_navigate' && o.verb !== 'browser_close') throw new DriverError('no page is open in this session. Start with browser_navigate.');
+    if (s.rec.dialog && o.verb !== 'browser_handle_dialog' && o.verb !== 'browser_close') throw new DriverError('a page dialog is still open and blocks the page. Answer it first with browser_handle_dialog.');
     if (o.verb === 'save-state') {
       if (!o.flags.out) refuse('--out is required');
       fs.mkdirSync(path.dirname(path.resolve(o.flags.out)), { recursive: true });

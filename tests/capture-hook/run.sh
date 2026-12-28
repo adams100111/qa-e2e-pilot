@@ -739,4 +739,12 @@ for ENG in jq python3; do
   check "[$ENG] screenshot: no field on other tools" "$(tail -n1 "$(TF)" | jq -r 'has("screenshot")')" "false"
 done
 
+# --- a browser.sh shell call is not stored a second time (it holds typed secrets) ---
+setup_run
+for eng in jq python3; do
+  ( cd "$WORK" && jq -cn --arg cwd "$WORK" '{tool_name:"Bash",tool_input:{command:"bash /p/scripts/browser.sh browser_type \u0027{\"target\":\"@e9\",\"text\":\"zz-typed-pw\"}\u0027"},tool_response:{stdout:"echo zz-typed-pw"},cwd:$cwd}' | QA_ENGINE=$eng bash "$HOOK" >/dev/null 2>&1 )
+  not_contains "browser.sh call ($eng): the typed value is not stored" "$(cat "$(TF)")" "zz-typed-pw"
+done
+check "browser.sh calls are still listed" "$(jq -rs '[.[]|select(.tool=="Bash")]|length' "$(TF)")" "2"
+
 echo "---"; echo "PASS=$PASS FAIL=$FAIL"; [[ "$FAIL" -eq 0 ]]
