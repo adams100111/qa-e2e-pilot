@@ -266,6 +266,11 @@ for ENGINE in jq python3; do
     >> "$P/.qa/runs/$RID/journal.ndjson"
   hook >/dev/null; O6="$(hook)"
   check "[$ENGINE] nudge: silent once the finding is journaled (2N)" "$O6" ""
+  printf '%s\n' '{"seq":1,"tool":"agent-browser__browser_console_messages","args":{},"observed":{"source":"console-messages","console":[{"level":"error","text":"Uncaught ReferenceError: help is not defined"}]}}' > "$P/.qa/runs/$RID/toolstream.jsonl"
+  hook >/dev/null; hook >/dev/null; O3="$(hook)"
+  contains "[$ENGINE] nudge: a console error is named by its text" "$O3" 'a console error (\"Uncaught ReferenceError: help is not defined\")'
+  printf '%s\n' '{"event":"finding_observed","criterionId":"C8","source":"console","message":"Uncaught ReferenceError: help is not defined"}' >> "$P/.qa/runs/$RID/journal.ndjson"
+  hook >/dev/null; hook >/dev/null; O6="$(hook)"; check "[$ENGINE] nudge: silent once the console error is journaled" "$O6" ""
 done
 
 # plan-guard usage errors

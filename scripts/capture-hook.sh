@@ -331,7 +331,9 @@ for line in sys.stdin:
   fi
 
   local kind seq method url status text key cls age
-  while IFS=$'\t' read -r kind seq method url status text; do
+  # Split on a character that is not white space: `read` merges empty tab-separated fields, and a
+  # console row has three of them, so its text would land in the wrong field.
+  while IFS=$'\037' read -r kind seq method url status text; do
     [[ -z "$kind" ]] && continue
     if [[ "$kind" == "net" ]]; then
       key="net"$'\t'"${url:0:1024}"$'\t'"${status}"
@@ -352,7 +354,7 @@ for line in sys.stdin:
       printf '%s' "Unjournaled finding: a console error (\"${text:0:120}\") was captured at toolstream seq ${seq} (${age} calls ago) and the journal has no finding_observed for it. qa-verify's ledger check fails the run at the end on exactly this gap — journal it now with journal.sh append ${run_id} '{\"event\":\"finding_observed\",\"criterionId\":\"${crit}\",\"source\":\"console\",\"channel\":\"toolstream\",\"method\":\"\",\"url\":\"\",\"status\":\"\",\"message\":\"<the console text>\",...}' (classify it with scripts/classify-finding.sh)."
     fi
     return 0
-  done <<< "$cands"
+  done <<< "$(tr '\t' '\037' <<< "$cands")"
   return 0
 }
 
