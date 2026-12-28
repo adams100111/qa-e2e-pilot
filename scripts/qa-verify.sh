@@ -1468,6 +1468,27 @@ sys.stdout.write("\n".join(out))
   fi
 }
 
+# trace_policy_rules <trace-file> <typed-text> — the dataPolicy rules that the typed values broke when the
+# trace was recorded, one per line. record-evidence.sh stores them, because a value that is a typed secret
+# is masked in the trace and cannot be checked any more. "unchecked" when a masked value has no such result.
+trace_policy_rules() {
+  local file="$1" text="$2" stored="" masked='\*[*#~^=+!:]{3,}'
+  if has_jq; then
+    stored="$(jq -r 'if (.dataPolicy | type) == "array" then "stored", (.dataPolicy[] | strings) else empty end' "$file" 2>/dev/null)"
+  else
+    stored="$(python3 -c '
+import json, sys
+v = json.load(open(sys.argv[1], encoding="utf-8")).get("dataPolicy")
+if isinstance(v, list): print("\n".join(["stored"] + [x for x in v if isinstance(x, str)]))
+' "$file" 2>/dev/null)"
+  fi
+  if [[ "$stored" == stored* ]]; then
+    stored="${stored#stored}"; printf '%s' "${stored#$'\n'}"
+  elif [[ "$text" =~ $masked ]]; then
+    echo unchecked
+  fi
+}
+
 # dp_check_text <config.json> <text> — run data-policy.sh check (path in
 # DP_SH_PATH) on <text> via a mode-600 temp file holding it as one JSON string
 # (`@file`), never argv, so typed values do not show in the process list.
@@ -1580,12 +1601,13 @@ ship_gate_reasons() {
   text="$(typed_values_text "$trace")"
   [[ -z "$text" ]] && return 0
 
-  local out rc
+  local out rc earlier
   out="$(DP_SH_PATH="$DATA_POLICY_SH" dp_check_text "$(effective_config_file "$run_id")" "$text")"
   rc=$?
-  [[ "$rc" -eq 0 ]] && return 0
-  if [[ "$rc" -ne 1 ]]; then
-    echo "data-policy-violation: typed values in '${rel}' could not be checked against dataPolicy (data-policy.sh exit ${rc}; check effective-config.json) — an unchecked pass under gates.dataPolicy=enforce is overridden (checkpoint.sh DATA POLICY GATE)"
+  earlier="$(trace_policy_rules "$trace" "$text")"
+  [[ "$rc" -eq 0 && -z "$earlier" ]] && return 0
+  if [[ "$rc" -gt 1 || "$earlier" == *unchecked* ]]; then
+    echo "data-policy-violation: typed values in '${rel}' could not be checked against dataPolicy (data-policy.sh exit ${rc}; check effective-config.json, and whether a typed value in it is masked) — an unchecked pass under gates.dataPolicy=enforce is overridden (checkpoint.sh DATA POLICY GATE)"
     return 0
   fi
 
@@ -1599,6 +1621,8 @@ for v in json.loads(sys.argv[1]).get("violations", []):
     print(v.get("rule"))
 ' "$out" 2>/dev/null)"
   fi
+
+  rules+="${rules:+$'\n'}${earlier}"   # broken by a value that is masked now
 
   local -a seen=()
   local line s dup
@@ -2325,7 +2349,7 @@ console_ident() { printf 'console|%s' "$(nmsg_bash "$1")"; }
 # member (a bare `grep -Fxq ""` matches every line).
 set_contains() {
   [[ -n "$2" ]] || return 1
-  printf '%s\n' "$1" | grep -Fxq -- "$2"
+  grep -Fxq -- "$2" <<< "$1"   # not a pipe: grep stops at the match, and pipefail would make that a miss
 }
 
 # ---------------------------------------------------------------------------

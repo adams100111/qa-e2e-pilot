@@ -11,7 +11,7 @@ low-confidence passes unreviewed` and the recorded verdicts stand.
 - The community **`opencode-skills`** plugin installed and enabled (`"plugin": ["opencode-skills"]`
   in `opencode.json`) — it is what turns each bundled `SKILL.md` into a callable `skills_*` tool.
   Without it, the skills copied into `.opencode/skills/` are inert documents opencode never loads.
-- `node`/`npx` on PATH (runs `@playwright/mcp` via `npx -y`).
+- `node` 22 or newer and `npx` on PATH. They run agent-browser and `@playwright/mcp`.
 - `python3` (3.11+ recommended — `checkpoint.sh`/`preflight.sh` fall back to it when `jq` is
   absent; the accuracy-harness scorer and CI gate use `python3`/`jq` similarly).
 - An opencode CLI that supports project-local `.opencode/agent/*.md`, `.opencode/command/*.md`,
@@ -28,19 +28,32 @@ bash harnesses/opencode/install-opencode.sh <path-to-your-project>
 This builds `dist/opencode/` (via `scripts/build-adapter.sh opencode`) and copies:
 
 - skills → `<project>/.opencode/skills/`
+- the runtime scripts the skills call → `<project>/.opencode/scripts/`, with
+  `adapters/census/`, `harness-profiles.json` and `.qa/config.json.example` beside them. A file of
+  yours with the same name is kept as `<name>.bak-qa-e2e-pilot`
 - the plugin's grounding files, `CONTEXT.md` and `docs/adr/`, → `<project>/.opencode/` (alongside
   the skills, not the QA'd project's own root, to avoid colliding with that project's own
   `CONTEXT.md`/`docs` — the persona instructs the agent to read these, but the reference is
   unanchored, so see "Manual accuracy run" in `docs/harness-adapters.md`)
 - the agent manifest → `<project>/.opencode/agent/qa-e2e-pilot.md`
-- the `/qa-run`, `/qa-roles`, and `/qa-resume` commands → `<project>/.opencode/command/`
+- the `/qa-run`, `/qa-roles`, `/qa-resume` and `/qa-dashboard` commands → `<project>/.opencode/command/`
 
 It then prints the `mcp` + `plugin` fragment (from `harnesses/opencode/mcp.snippet`) —
 **merge that into `<project>/opencode.json` yourself**. The installer never writes to any global
 opencode config; the `playwright-qa` server is project-local, uniquely keyed, and pinned to
-`@playwright/mcp@0.0.79` (the version `parse-session-log.js` and the accuracy-harness scorer
+`@playwright/mcp@0.0.88` (the version `parse-session-log.js` and the accuracy-harness scorer
 expect). A pre-existing global or `@latest`-pinned `playwright` server in your own config is fine
 to keep for other work — it is simply not the server this gate reads session logs from.
+
+## The browser
+
+The agent uses agent-browser by default (`browser.driver: "both"`), through
+`.opencode/scripts/browser.sh` in the shell. That command runs the live gates and writes the run's
+record itself, so opencode needs no hooks for it. The `playwright-qa` server is used when
+`browser.driver` is `playwright`. Its `--browser chromium` makes it use Playwright's own browser, so
+Google Chrome is not needed; pre-flight installs that browser when it is missing. The shell needs
+network access to the app under test, and to npm on first use. See
+[ADR-0038](../../docs/adr/0038-browser-driver-layer.md).
 
 ## Skills become `skills_*` tools — `allowed-tools` is not enforced (Q5)
 

@@ -28,7 +28,7 @@ The un-filled gap is exactly this plugin's core:
 4. **Direct backend probing** for masked errors (read the network body / call the API with the page's cookies).
 5. **Attended CDP** to your own logged-in Chrome (incl. Windows-Chrome-from-WSL) — *opt-in*; the default is a zero-config managed browser.
 
-Browser **mechanics** are delegated to the Playwright/CDP MCP — not rebuilt.
+Browser **mechanics** are delegated to agent-browser and Playwright — not rebuilt. One command, `scripts/browser.sh`, puts the engine's gates and record in front of them (ADR-0038).
 
 ---
 
@@ -50,13 +50,14 @@ skills/           19 skills (see below)
 scripts/          install.sh · skills.json · qa-verify.sh · report-to-junit.sh · qa-ci.sh · memory-sync.sh ·
                   build-adapter.sh · validate-adapters.sh · run-engine-ci.sh · check-suite-coverage.sh ·
                   render-report.sh · bug-export.sh · census.sh · profile.sh · journeys.sh · data-policy.sh
+                  browser.sh + browser/ (the browser driver) · copy-runtime.sh
                   (+ the hook scripts wired via .claude-plugin/plugin.json; multi-harness, see below)
 .qa/              config.json.example + per-run output
 qa-kit/           the optional step-gated process shell — 2nd plugin (own manifest, commands,
                   scripts, agent, README); depends on the engine, reuses its skills by qualified slug
-docs/adr/         0001–0033 architecture decisions (0022 = qa-kit, 0023 = TDQA data layer, 0024 = qa-kit multi-harness,
+docs/adr/         0001–0038 architecture decisions (0022 = qa-kit, 0023 = TDQA data layer, 0024 = qa-kit multi-harness,
                   0030 = surface census + ship profile, 0031 = journeys in the checklist schema,
-                  0032 = trusted-verdict gates + ship verdict, 0033 = independent re-adjudication)
+                  0032 = trusted-verdict gates + ship verdict, 0033 = independent re-adjudication, 0038 = browser driver layer)
 adapters/census/  per-stack census adapters (laravel, nextjs, rails, django, express, generic) + README contract
 docs/             running-in-ci.md · extending-drivers.md · harness-adapters.md · superpowers/{specs,plans}/
 tools/            accuracy-harness/ — the recall/precision measurement harness backing the numbers
@@ -79,7 +80,7 @@ harness-profiles.json, core/, harnesses/<codex|pi|opencode>/   multi-harness sou
 
 Every skill carries ≥3 mini-evals drawn from the real session bugs.
 
-**Human-interaction discipline (ADR-0015).** The agent QAs like a human tester: it performs each action-under-test **only through genuine UI affordances** (click/type/…), never via `browser_evaluate`-set / API / terminal / direct state. If a spec'd action can't be done through the real UI, that **is a bug** (`fail@FE`, confidence high) — not something to force. This is machine-enforced: a `human-action` criterion's `pass` is gated (`checkpoint.sh`) by an **act-phase workaround lint** (DOM/storage/network/framework writes on the act path → reject) plus a **state-fingerprint check** (state changed with no human-path act → reject an opaque mutator). When the Playwright MCP is configured with **`--save-session`** (opt-in — the default managed instance ships without it), a fourth check additionally reconciles the recorded act against that **independent server-side log**, closing the self-report hole entirely; without it, the report prints a banner that this independent verification was unavailable. A genuine tool limitation is a logged, low-confidence opt-out. See `docs/adr/0015-human-interaction-discipline.md` for the checks and the honest residual-trust boundary.
+**Human-interaction discipline (ADR-0015).** The agent QAs like a human tester: it performs each action-under-test **only through genuine UI affordances** (click/type/…), never via `browser_evaluate`-set / API / terminal / direct state. If a spec'd action can't be done through the real UI, that **is a bug** (`fail@FE`, confidence high) — not something to force. This is machine-enforced: a `human-action` criterion's `pass` is gated (`checkpoint.sh`) by an **act-phase workaround lint** (DOM/storage/network/framework writes on the act path → reject) plus a **state-fingerprint check** (state changed with no human-path act → reject an opaque mutator). When an independent action log exists (agent-browser writes one by default; the Playwright MCP needs **`--save-session`**), a fourth check additionally reconciles the recorded act against that **independent log**, closing the self-report hole entirely; without it, the report prints a banner that this independent verification was unavailable. A genuine tool limitation is a logged, low-confidence opt-out. See `docs/adr/0015-human-interaction-discipline.md` for the checks and the honest residual-trust boundary.
 
 ---
 
@@ -93,7 +94,7 @@ Pick one. (Details and platform-specific CDP setup in [INSTALL.md](./INSTALL.md)
 /plugin install qa-e2e-pilot
 ```
 
-**B — npx skills installer:**
+**B — npx skills installer** (skill folders only: no agent, commands or `scripts/`):
 ```
 npx skills@latest add adams100111/qa-e2e-pilot
 ```
@@ -126,7 +127,7 @@ minimal config is:
 {
   "baseUrl": "https://myapp.ddev.site",
   "auth": { "storageState": ".qa/auth/storageState.json" },
-  "drivers": [ { "id": "managed", "server": "playwright", "preset": "managed" } ],
+  "browser": { "driver": "both" },
   "repos": [ { "role": "backend", "path": "." } ],
   "environment": "auto",
   "allowApiWrites": false
@@ -282,7 +283,8 @@ and frozen checklists (`verify-plan.sh --drift`). `gates.oracle` is informationa
 ### Configuration (`.qa/config.json`)
 
 - `baseUrl`, optional `apiOrigin` (set only for a cross-origin backend), `auth.storageState`.
-- `drivers[]` — each carries a **platform preset** (`managed` | `windows+wsl` | `windows` | `wsl` | `linux` | `mac`) that resolves its endpoint. Default = the managed Playwright browser; attended CDP is opt-in.
+- `drivers[]` — each carries a **platform preset** (`managed` | `windows+wsl` | `windows` | `wsl` | `linux` | `mac`) that resolves its endpoint. Default = a managed browser; attended CDP is opt-in.
+- `browser.driver` — `both` (default: agent-browser, with Playwright for what it cannot do), `agent-browser` or `playwright`. `browser.autoInstall` (default `true`) lets pre-flight install what is missing.
 - `repos[]` — `{role: frontend|backend|reference, path}`, all optional (single-repo works); skills read them by role.
 - `maxParallel` — cap on the narrow parallel path (most verification is **sequential by default** — see [ADR-0003](./docs/adr/0003-sequential-verification-narrow-pool.md)).
 - `allowApiWrites` (default **off**) + `seedableEnvMarker` — gate any direct API write/seed behind both.
@@ -338,7 +340,7 @@ proof.
 and `scripts/build-adapter.sh` into thin adapters under [`harnesses/`](./harnesses). v1 is
 sequential-only on every harness (no subagent fan-out is wired). Each adapter installs project-local —
 never mutating a harness's global config — with a uniquely-keyed `playwright-qa` Playwright MCP server
-pinned to `@playwright/mcp@0.0.79`, alongside Claude's official `playwright` server.
+pinned to `@playwright/mcp@0.0.88`, alongside Claude's official `playwright` server.
 
 ```bash
 bash harnesses/codex/install-codex.sh <project>       # or harnesses/pi/, harnesses/opencode/
@@ -370,7 +372,7 @@ policy + version      snapshot (stamped +    checklist.json (the         gate (r
                       drift advisory)        enforcement contract)                                ingests the checklist)
 ```
 
-It's a **second, separately-installable plugin** that declares a dependency on `qa-e2e-pilot` (pinned `~0.12.0` since qa-kit 0.3.0), reuses
+It's a **second, separately-installable plugin** that declares a dependency on `qa-e2e-pilot` (pinned `~0.13.0` since qa-kit 0.8.0), reuses
 the engine's skills by qualified slug, and bundles only its own new scripts — **the engine stays
 byte-for-byte unchanged** (installable standalone as before). One enforcement seam ships:
 `qa-kit/scripts/verify-plan.sh` flags an act on a criterion that isn't in the frozen plan, running
@@ -403,9 +405,9 @@ Beyond `opslane/verify` (above), this plugin **reimplements** — as our own cod
 
 Credit and thanks to the authors of each. None of these are plugin-to-plugin dependencies — nothing here is fetched, forked, or vendored from them at install or run time.
 
-**Dependency-free by design:** `qa-e2e-pilot` ships with **no npm dependencies** — the visual-UX detection is implemented as dependency-free browser-context JavaScript (no axe-core, no vendored a11y engine). The prerequisites are things already expected in a Claude Code environment: **Node**, **`jq` or `python3`**, **`bash`**, **`curl`**, and a **Playwright MCP server**.
+**Dependency-free by design:** `qa-e2e-pilot` ships with **no npm dependencies** — the visual-UX detection is implemented as dependency-free browser-context JavaScript (no axe-core, no vendored a11y engine). The prerequisites are things already expected in a Claude Code environment: **Node** (22 or newer for agent-browser), **`jq` or `python3`**, **`bash`** and **`curl`**. The browser driver is installed on first use.
 
-**Playwright MCP (required, provided separately).** The agent drives the browser through the official **`playwright`** Claude Code plugin's MCP server (tool prefix `mcp__plugin_playwright_playwright__*`) — install that plugin alongside `qa-e2e-pilot`, or point Claude Code at any `playwright` MCP server. This plugin does **not** bundle its own Playwright server (a plugin-bundled MCP server's tools don't resolve for a bundled agent — a Claude Code limitation; see ADR-0015). **For the strongest human-interaction guarantee (Check 0, the independent-log reconciliation), run that Playwright MCP with `--save-session`** and set `humanInteraction.saveSession: true`; without it the gate runs the act-lint + state-fingerprint checks and flags that independent verification was unavailable.
+**The browser driver.** By default the agent uses **agent-browser** through `scripts/browser.sh`. Pre-flight finds it, or installs a pinned copy in the kit's own folder. With `browser.driver: "playwright"` it uses the official **`playwright`** Claude Code plugin's MCP server instead (tool prefix `mcp__plugin_playwright_playwright__*`), which is the one whose calls are gated and recorded on Claude Code. A `playwright` MCP server of your own is detected too, but its tools must be added to the agent's `tools:` list, and its calls are neither gated nor recorded. This plugin does **not** bundle a Playwright server (a plugin-bundled MCP server's tools don't resolve for a bundled agent — a Claude Code limitation; see ADR-0015). **The independent action log (Check 0)** follows `humanInteraction.saveSession` (default `true`): agent-browser writes it itself; the Playwright MCP must be run with `--save-session`. Without a log the gate runs the act-lint + state-fingerprint checks and flags that independent verification was unavailable.
 
 A [`SessionStart` preflight](./scripts/check-prereqs.sh) checks Node / `jq`-or-`python3` / `bash` / `curl` each session and blocks with a fix message if any are missing.
 

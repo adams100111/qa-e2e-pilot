@@ -332,6 +332,19 @@ if not isinstance(ev, str) or len(ev) == 0:
   fi
 
   mkdir -p "$dir"
+  # When another run than the last one goes on, mark how long each Playwright session log is, so that a
+  # call is only ever counted for the run that made it (scripts/session-log.js).
+  # checkpoint.sh sets QA_JOURNAL_STARTED_LATE when it opens the journal of a run that was under way.
+  local owner=""
+  [[ -f "${QA_BASE}/.session-owner" ]] && IFS= read -r owner < "${QA_BASE}/.session-owner"
+  if [[ -z "$child" ]] && [[ "$owner" != "$run_id" || ! -s "$file" ]] && command -v node >/dev/null 2>&1; then
+    local here="${BASH_SOURCE[0]%/*}" late="" fresh=""
+    [[ -s "$file" ]] || fresh="--fresh"   # also when a run is started again under the same id
+    [[ "$here" == "${BASH_SOURCE[0]}" ]] && here="."
+    [[ "${QA_JOURNAL_STARTED_LATE:-}" == 1 ]] && late="--late"
+    QA_BASE="$QA_BASE" node "${here}/../../../scripts/session-log.js" "$run_id" --mark $late $fresh 2>/dev/null \
+      || echo "NOTE: could not mark the Playwright session logs for run '${run_id}'." >&2
+  fi
 
   local now
   now="$(ts)"
@@ -372,7 +385,18 @@ print(json.dumps(obj, separators=(",", ":"), ensure_ascii=False))
     fi
   fi
 
-  echo "$line" >> "$file"
+  # Values that were typed as secrets in this run never reach the journal (scripts/browser/secrets.js).
+  # The second check is for a value that became one during the write.
+  local secrets="${BASH_SOURCE[0]%/*}" run_path="${QA_BASE}/${run_id}"
+  [[ "$secrets" == "${BASH_SOURCE[0]}" ]] && secrets="."
+  secrets="${secrets}/../../../scripts/browser/secrets.js"
+  if [[ -f "${run_path}/.browser-secrets" ]]; then
+    printf '%s' "$line" | node "$secrets" append "$run_path" "$file" record \
+      || die "append: the event could not be checked for secrets typed in this run, so it was not written."
+  else
+    echo "$line" >> "$file"
+    [[ ! -f "${run_path}/.browser-secrets" ]] || node "$secrets" settle "$run_path" || die "append: the run could not be cleaned of a typed secret."
+  fi
 }
 
 # ---------------------------------------------------------------------------

@@ -1,7 +1,7 @@
 # Running qa-e2e-pilot on other harnesses
 
 `qa-e2e-pilot` was built as a Claude Code plugin. Since [ADR-0017](./adr/0017-multi-harness-portability.md),
-the same 17 skills, 6-phase orchestrator, and human-interaction gate (ADR-0015) can also run on
+the same 19 skills, 6-phase orchestrator, and human-interaction gate (ADR-0015) can also run on
 **Codex**, **Pi**, and **opencode** — generated from one shared core (`core/` + `skills/` + `scripts/`)
 via `harness-profiles.json` and `scripts/build-adapter.sh` into thin, per-harness adapters under
 `harnesses/<h>/`. v1 is **sequential-only** on every harness — no adapter wires subagent fan-out
@@ -86,6 +86,30 @@ the manual acceptance that the *behaviour* is right on that harness.
 
 ---
 
+## The browser driver on every harness
+
+The agent drives the browser through `scripts/browser.sh` by default (agent-browser, see
+[ADR-0038](./adr/0038-browser-driver-layer.md)). Each installer puts the runtime scripts beside the
+skills, so the path is the same everywhere: `<driving-browser-qa folder>/../../scripts/browser.sh`.
+
+| Harness | Skills | Scripts |
+|---|---|---|
+| Claude (plugin or linked install) | `skills/` | `scripts/` of the plugin or checkout |
+| Claude (`install.sh --copy`) | `~/.claude/skills/` | `~/.claude/scripts/` |
+| Codex | `.agents/skills/` | `.agents/scripts/` |
+| Pi | `.pi/agents/skills/` | `.pi/agents/scripts/` |
+| opencode | `.opencode/skills/` | `.opencode/scripts/` |
+
+`browser.sh` calls `block-hook.sh` before an act and `capture-hook.sh` after it. So a run on
+agent-browser has **live gates and a live toolstream on every harness**, with no hook set up. Before,
+only Claude had them. Two things still need the harness's own hooks: refusing a raw `agent-browser`
+command in the shell, and recording other shell commands.
+
+`tests/installers` installs each adapter into a temporary project and checks this against a stand-in
+for agent-browser. A real agent run on Codex, Pi and opencode is still the manual accuracy run below.
+
+---
+
 ## The Claude assurance tier
 
 `qa-e2e-pilot`'s evidence gate (`checkpoint.sh` + `check-action-trace.js`) is a **post-hoc, uniform check** every harness runs — it inspects what the run's own agent claims to have done, after the fact. Plan H2 (WS-3, "sound core") adds a second, independent layer on Claude Code specifically: live hooks that record and, for the narrowest cases, block — plus `qa-verify`, the deterministic out-of-agent re-check that is the actual authority (`scripts/qa-verify.sh`, see [`docs/running-in-ci.md`](./running-in-ci.md#qa-verify-the-out-of-agent-authority)).
@@ -99,8 +123,8 @@ the manual acceptance that the *behaviour* is right on that harness.
 
 **`qa-verify` is the universal floor.** Unlike the hooks, `scripts/qa-verify.sh` has no harness-specific dependency — it's a plain jq/python3 script that re-derives required evidence, re-validates artifacts, and binds provenance against whatever toolstream exists (or degrades honestly to `confidence: low` when none does). It runs the same way regardless of which harness produced the run. **The authoritative verdict is always `qa-verify`'s, never the live hooks' mere presence** — a run with Tier A hooks enabled is not "trusted" because the hooks ran; it's trusted (to the extent it is) because `qa-verify` independently corroborated the evidence against what those hooks captured.
 
-**Other three adapters — no live hooks yet (Plan H3), but they are no longer toolstream-blind
-(Plan H4/T-13).** Codex, Pi, and opencode still have no `PostToolUse`/`PreToolUse` (or equivalent)
+**Other three adapters, on the Playwright driver — no live hooks yet (Plan H3), but they are no longer
+toolstream-blind (Plan H4/T-13).** On agent-browser they have the live gates, see above. Codex, Pi, and opencode still have no `PostToolUse`/`PreToolUse` (or equivalent)
 *live* capture/block mechanism wired up by default — that piece is documented, optional hardening,
 covered below. What changed: they're no longer left with **nothing** for `qa-verify` to corroborate
 against either. Don't read "the adapter builds and passes `validate-adapters.sh`" as "this harness
@@ -109,7 +133,9 @@ passes bind provenance at high confidence by default," which is new.
 
 ---
 
-## The automatic enforcement floor (all harnesses)
+## The automatic enforcement floor (all harnesses, Playwright driver)
+
+On agent-browser the toolstream is written live, so this conversion has nothing to do there.
 
 Every harness profile's `playwright-qa` MCP server runs with `--save-session` (see each
 `mcp.snippet` below). That session log, `.playwright-mcp/session-*/session.md`, was previously only
@@ -149,6 +175,9 @@ as `--save-session` produced a log for `qa-verify` to convert.
 
 ## Per-harness tiers
 
+This table is about the Playwright driver. On agent-browser, `browser.sh` runs the gates and the
+record on all four.
+
 | Harness | Automatic floor | Live hooks |
 |---|---|---|
 | Claude | `--save-session` → toolstream → `qa-verify` (high confidence) | **Built-in** — capture + block, plugin-bundled (see "The Claude assurance tier" above) |
@@ -157,7 +186,7 @@ as `--save-session` produced a log for `qa-verify` to convert.
 | Pi | `--save-session` → toolstream → `qa-verify` (high confidence) | Optional, documented recipe (`harnesses/pi/hooks.md`), verify-on-build |
 
 The live **block** — denying a mutating `browser_evaluate`/`browser_run_code_unsafe` before it
-executes — stays a Claude-only guarantee unless you wire the optional recipe for your harness;
+executes — is Claude-only on the Playwright driver unless you wire the optional recipe for your harness;
 `qa-verify`'s post-hoc override (a captured mutating call with no artifact accounting for it fails
 the gate) covers the same case everywhere else, just after the fact rather than before. None of the
 three recipes are runtime-verified in this repo — no live Codex/opencode/Pi runtime is available
@@ -193,7 +222,10 @@ above, which still gives you a high-confidence `qa-verify` run without the live 
   (installed alongside the Claude Code plugin). Codex, Pi, and opencode each add a **project-local**
   server keyed `playwright-qa` — never overwriting or mutating a global config, and never colliding
   with a `playwright` server you may already have configured for other work.
-- **Pinned to `@playwright/mcp@0.0.79`.** The `playwright-qa` server in every non-Claude
+- **Pinned to `@playwright/mcp@0.0.88`, with `--browser chromium`.** Without that option the server
+  looks for Google Chrome and fails where it is not installed. The option selects Playwright's own
+  Chrome for Testing build (`resolveBrowserParam` in playwright-core; `--help` does not list the
+  value). The `playwright-qa` server in every non-Claude
   `mcp.snippet` is pinned to this exact version — the session-log format `parse-session-log.js` and
   the accuracy-harness scorer both expect. **The human-interaction gate's Check 0 reads session logs
   only from the pinned `playwright-qa` server.** A coexisting `playwright` server on `@latest` (or any
@@ -217,7 +249,7 @@ above, which still gives you a high-confidence `qa-verify` run without the live 
 
 ## Codex
 
-**Prerequisites:** `node`/`npx` on PATH (runs `@playwright/mcp` via `npx -y`); `python3`
+**Prerequisites:** `node` 22 or newer and `npx` on PATH; `python3`
 (3.11+ recommended); a Codex CLI that supports project-local `.codex/agents/*.toml`,
 `.codex/prompts/*.md`, and a project-local `.codex/config.toml` `[mcp_servers]` block.
 
@@ -228,8 +260,8 @@ bash harnesses/codex/install-codex.sh <path-to-your-project>
 ```
 
 This builds `dist/codex/` (via `scripts/build-adapter.sh codex`) and copies skills into
-`<project>/.agents/skills/`, the agent manifest into `<project>/.codex/agents/qa-e2e-pilot.toml`, and
-the `/qa-run` + `/qa-roles` + `/qa-resume` prompts into `<project>/.codex/prompts/`.
+`<project>/.agents/skills/`, the runtime scripts into `<project>/.agents/scripts/`, the agent manifest into `<project>/.codex/agents/qa-e2e-pilot.toml`, and
+the `/qa-run` + `/qa-roles` + `/qa-resume` + `/qa-dashboard` prompts into `<project>/.codex/prompts/`.
 
 **Project-local config to add:** the installer prints the `mcp_servers.playwright-qa` fragment (from
 `harnesses/codex/mcp.snippet`) — add it to `<project>/.codex/config.toml` yourself:
@@ -237,7 +269,7 @@ the `/qa-run` + `/qa-roles` + `/qa-resume` prompts into `<project>/.codex/prompt
 ```toml
 [mcp_servers.playwright-qa]
 command = "npx"
-args = ["-y", "@playwright/mcp@0.0.79", "--save-session", "--output-dir", ".playwright-mcp"]
+args = ["-y", "@playwright/mcp@0.0.88", "--browser", "chromium", "--save-session", "--output-dir", ".playwright-mcp"]
 ```
 
 The installer never touches `~/.codex/config.toml`. Note also that Codex's default sandbox can be
@@ -249,7 +281,7 @@ no-network/read-only-`.git` — this adapter never assumes it can commit/push on
 ## Pi
 
 **Prerequisites:** a Pi CLI/runtime with `pi-mcp-adapter` installed and configured to read a
-project-local `.pi/mcp.json`; `node`/`npx` on PATH; `python3` (3.11+ recommended).
+project-local `.pi/mcp.json`; `node` 22 or newer and `npx` on PATH; `python3` (3.11+ recommended).
 
 **Install:**
 
@@ -258,8 +290,8 @@ bash harnesses/pi/install-pi.sh <path-to-your-project>
 ```
 
 This builds `dist/pi/` (via `scripts/build-adapter.sh pi`) and copies skills into
-`<project>/.pi/agents/skills/`, the agent manifest into `<project>/.pi/agents/qa-e2e-pilot.md`, the
-`/qa-run` + `/qa-roles` + `/qa-resume` prompts into `<project>/.pi/prompts/`, and the `mcpServers` fragment straight
+`<project>/.pi/agents/skills/`, the runtime scripts into `<project>/.pi/agents/scripts/`, the agent manifest into `<project>/.pi/agents/qa-e2e-pilot.md`, the
+`/qa-run` + `/qa-roles` + `/qa-resume` + `/qa-dashboard` prompts into `<project>/.pi/prompts/`, and the `mcpServers` fragment straight
 into `<project>/.pi/mcp.json`:
 
 ```json
@@ -267,7 +299,7 @@ into `<project>/.pi/mcp.json`:
   "mcpServers": {
     "playwright-qa": {
       "command": "npx",
-      "args": ["-y", "@playwright/mcp@0.0.79", "--save-session", "--output-dir", ".playwright-mcp"]
+      "args": ["-y", "@playwright/mcp@0.0.88", "--browser", "chromium", "--save-session", "--output-dir", ".playwright-mcp"]
     }
   }
 }
@@ -291,7 +323,7 @@ than failing the run. This is the one runtime unknown ADR-0017 leaves open.
 
 **Prerequisites:** the community **`opencode-skills`** plugin installed and enabled
 (`"plugin": ["opencode-skills"]` in `opencode.json`) — without it the copied `SKILL.md` files are
-inert documents opencode never loads; `node`/`npx` on PATH; `python3`; an opencode CLI that supports
+inert documents opencode never loads; `node` 22 or newer and `npx` on PATH; `python3`; an opencode CLI that supports
 project-local `.opencode/agent/*.md`, `.opencode/command/*.md`, `.opencode/skills/`, and a
 project-local `opencode.json` `mcp` block.
 
@@ -302,8 +334,8 @@ bash harnesses/opencode/install-opencode.sh <path-to-your-project>
 ```
 
 This builds `dist/opencode/` (via `scripts/build-adapter.sh opencode`) and copies skills into
-`<project>/.opencode/skills/`, the agent manifest into `<project>/.opencode/agent/qa-e2e-pilot.md`, and
-the `/qa-run` + `/qa-roles` + `/qa-resume` commands into `<project>/.opencode/command/`.
+`<project>/.opencode/skills/`, the runtime scripts into `<project>/.opencode/scripts/`, the agent manifest into `<project>/.opencode/agent/qa-e2e-pilot.md`, and
+the `/qa-run` + `/qa-roles` + `/qa-resume` + `/qa-dashboard` commands into `<project>/.opencode/command/`.
 
 **Project-local config to add:** the installer prints the `mcp` + `plugin` fragment (from
 `harnesses/opencode/mcp.snippet`) — merge it into `<project>/opencode.json` yourself:
@@ -313,7 +345,7 @@ the `/qa-run` + `/qa-roles` + `/qa-resume` commands into `<project>/.opencode/co
   "mcp": {
     "playwright-qa": {
       "type": "local",
-      "command": ["npx", "-y", "@playwright/mcp@0.0.79", "--save-session", "--output-dir", ".playwright-mcp"],
+      "command": ["npx", "-y", "@playwright/mcp@0.0.88", "--browser", "chromium", "--save-session", "--output-dir", ".playwright-mcp"],
       "enabled": true
     }
   },

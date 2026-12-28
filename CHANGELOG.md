@@ -8,6 +8,63 @@ and **qa-kit** (the step-gated process shell). Releases are git tags `{plugin-na
 
 ## qa-e2e-pilot (engine)
 
+### v0.13.0 — 2026-12-28 · "Any browser driver, the same gates"
+
+Design in [ADR-0038](./docs/adr/0038-browser-driver-layer.md).
+
+**Added**
+
+- **agent-browser is a browser driver.** `scripts/browser.sh <capability> '<json>'` runs it under the
+  engine's own `browser_*` names. The command runs the live gates and records the evidence itself.
+- **`browser.driver`**: `both` (default), `agent-browser` or `playwright`. `both` uses Playwright only
+  for dropping external files or data, on the same page. A project that edited its `drivers[]` and has
+  no `browser.driver` stays on Playwright.
+- **Automatic install.** Pre-flight says which driver the run uses and installs what is missing, in the
+  kit's own folder. `browser.autoInstall: false` prints the commands instead.
+- **Live gates and a live record on Codex, Pi and opencode** for agent-browser runs, with no hooks.
+- **The independent action log (Check 0) without setup** on agent-browser: `browser.sh session-log`.
+- **A typed secret stays out of the whole record, wherever it came from.** `textFile`/`valueFile` type a
+  value from a file, as `textEnv`/`valueEnv` do from a variable. Once a secret is typed, the kit takes it
+  out of every shell command and output, journal line, evidence file and bug of that run, also when it
+  was read from a file or built by a script, and in what was recorded before. The same value always gets
+  the same mask, so evidence still matches the call it came from. Text that comes through standard input
+  is masked in the act and in shell commands.
+- **`browser.playwrightServer: "own"`** for a Playwright server that pre-flight cannot see, such as one
+  given with `claude --mcp-config` in CI. Pre-flight then installs nothing and does not stop for it.
+- **Visible and attached browsers**: `open-session --headed` and `--attach`.
+- **The runtime scripts ship with the Codex, Pi and opencode installs and with `install.sh --copy`.**
+  Before, the skills there called scripts that were not installed.
+
+**Changed**
+
+- The Playwright MCP server for Codex, Pi and opencode is pinned to 0.0.88 and uses Playwright's own
+  Chromium, so Google Chrome is not needed. Add `"--browser", "chromium"` to an existing entry.
+- Only the part of a Playwright session log that was written while a run was active counts for it. A log
+  from an earlier run, or from another run on the same server, used to make a run without capture look
+  verified. The active run is the one that wrote to its journal last, so when two runs work at the same
+  time on one server, a call can still go to the other one until the run journals again. A run that is
+  in progress during the update loses the calls it made before it.
+- A `cdpEndpoint` must be an http(s) or ws(s) URL, or `host:port`, which is read as http. Pre-flight
+  stops for anything else and never prints a login or token in it.
+- During a run on Claude Code, a raw `agent-browser` shell command is refused. Use `browser.sh`.
+
+**Fixed (older faults)**
+
+- `observe.js` no longer stores the value of password-like fields.
+- `ux-detectors.js` and `overlay-stack.js` are no longer refused by the live gate.
+- `click-by-text.js` is no longer refused either. A comment in it looked like a click to the gate.
+- `session-preflight.sh` now finds the log where the Playwright server writes it
+  (`.playwright-mcp/session-*/session.md`). Before, it looked one folder too high, so Codex, Pi and
+  opencode runs got no toolstream unless `QA_SESSION_LOG` was set.
+- `record-evidence.sh --source-ref` no longer refuses a pointer to a large event as naming no event.
+- Findings added by parallel lanes are no longer lost where `mkdir` is not exclusive (uutils coreutils
+  0.10, in newer Ubuntu releases); the UX sweep and the journal merge used it as a lock.
+- The reminder about an unjournaled console error now names the error, and stops once it is journaled.
+
+**Measured** on one small run each (eight criteria, `tools/accuracy-harness/fixture`, Sonnet 5.6): both
+drivers gave the same eight verdicts. The QA agent read 2.5 M tokens with agent-browser and 3.3 M with
+Playwright, mostly cached; browser output was 21 k against 49 k characters; time was about the same.
+
 ### v0.12.5 — 2026-11-29 · "The census sees buttons and forms"
 
 **Fixed**
@@ -693,6 +750,16 @@ The headline release: the engine now tells the truth about its own accuracy.
 ---
 
 ## qa-kit (process shell)
+
+### v0.8.0 — 2026-12-28 · "The clicks on either driver"
+
+Needs engine `~0.13.0`.
+
+**Changed**
+
+- **The ClickUp clicks of `/qa-tracker` use the project's browser driver.** On agent-browser they run in
+  a visible window and in a session of their own (`clicks`), which is closed at the end. On Playwright
+  they work as before. The safety rules are the same: the person signs in, and no sign-in is saved.
 
 ### v0.7.0 — 2026-11-29 · "Bugs for developers and for the business"
 

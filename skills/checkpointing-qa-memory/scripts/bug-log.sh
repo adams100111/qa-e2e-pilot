@@ -98,6 +98,13 @@ def dump(o): return json.dumps(o, indent=2, sort_keys=True, ensure_ascii=False)
 '
 
 write_atomic() { # $1 = content, $2 = target
+  # Values that were typed as secrets in this run never reach the bug log (scripts/browser/secrets.js).
+  if [ -f "$RD/.browser-secrets" ]; then
+    local lib="${BASH_SOURCE[0]%/*}" clean; [ "$lib" = "${BASH_SOURCE[0]}" ] && lib="."
+    clean="$(printf '%s' "$1" | node "$lib/../../../scripts/browser/secrets.js" scrub "$RD" record)" && [ -n "$clean" ] \
+      || die "bug-log: the entry could not be checked for secrets typed in this run, so it was not written"
+    set -- "$clean" "$2"
+  fi
   local tmp; tmp="$(mktemp "$2.XXXXXX")" || die "bug-log: cannot write $2"
   printf '%s\n' "$1" > "$tmp" && mv -f "$tmp" "$2" || { rm -f "$tmp"; die "bug-log: cannot write $2"; }
 }

@@ -57,6 +57,14 @@ CKPT="$HERE/../../skills/checkpointing-qa-memory/scripts/checkpoint.sh"
 REC="$HERE/../../skills/checkpointing-qa-memory/scripts/record-evidence.sh"
 TOOLSTREAM="$HERE/../../scripts/toolstream.sh"
 PASS=0; FAIL=0
+# The two engines do not depend on each other, so each has a process and a scratch project of its own.
+if [[ $# -eq 0 ]]; then
+  OUTS="$(mktemp -d)"; trap 'rm -rf "$OUTS"' EXIT; rc=0; pids=""
+  for part in jq python3; do bash "$0" "$part" > "$OUTS/$part" 2>&1 & pids="$pids $!"; done
+  for pid in $pids; do wait "$pid" || rc=1; done
+  cat "$OUTS/jq" "$OUTS/python3"; exit "$rc"
+fi
+PART="$1"
 check() { if [[ "$2" == "$3" ]]; then echo "ok   - $1"; PASS=$((PASS+1)); else echo "FAIL - $1 (got '$2' want '$3')"; FAIL=$((FAIL+1)); fi; }
 check_contains() { if [[ "$2" == *"$3"* ]]; then echo "ok   - $1"; PASS=$((PASS+1)); else echo "FAIL - $1 (got '$2' does not contain '$3')"; FAIL=$((FAIL+1)); fi; }
 
@@ -198,7 +206,8 @@ run_qv() { # <engine: "" | python3> <run>
   fi
 }
 
-for ENGINE in "" python3; do
+for ENGINE in $( [[ "$PART" == jq ]] && echo default || echo python3 ); do
+  [[ "$ENGINE" != default ]] || ENGINE=""
   LABEL="${ENGINE:-jq(default)}"
 
   # --- genuine: exit 0, all three verified pass, confidence untouched -------
@@ -645,7 +654,7 @@ run_qv2() { # <root> <engine> <run>
   ( cd "$1" && QA_ENGINE="$2" bash "$QAVERIFY" "$3" )
 }
 
-for ENGINE in jq python3; do
+for ENGINE in $PART; do
   LABEL="$ENGINE"
 
   # ---- FIX ROUND 1, ITEM 5: a check that did not run says so -------------
@@ -869,7 +878,7 @@ kd_entry() { # <expiry>
     observedBehaviour:"the dashboard document request returns 500"}]'
 }
 
-for ENGINE in jq python3; do
+for ENGINE in $PART; do
   LABEL="$ENGINE"
 
   kd_write "$(kd_entry 2020-01-01)"
@@ -1093,7 +1102,7 @@ jr_append "$WORK4" nobase '{"event":"run_started"}'
 mk_ckpt "$WORK4" nobase EC1
 netlog "$WORK4" nobase '[{"method":"GET","url":"https://anything.test/dashboard","status":200,"type":"document"}]'
 vf4() { echo "$WORK4/.qa/runs/$1/verification.json"; }
-for ENGINE in jq python3; do
+for ENGINE in $PART; do
   run_qv2 "$WORK4" "$ENGINE" nobase >/dev/null 2>&1; RC=$?
   check "[$ENGINE] C2: with no usable baseUrl, NO navigation is admitted as clearing evidence" \
     "$(rc_field "$(vf4 nobase)" '.knownDefects[0].state')" "outstanding"
@@ -1106,7 +1115,7 @@ done
 # FIX ROUND 1, ITEM 3 — `runChecks.findingsChannel` is a ratified interface:
 # exactly one of toolstream | driver-log | none, and never `both`.
 # ---------------------------------------------------------------------------
-for ENGINE in jq python3; do
+for ENGINE in $PART; do
   run_qv2 "$WORK2" "$ENGINE" ledgerok >/dev/null 2>&1
   check "[$ENGINE] findingsChannel: a driver log alone reports driver-log" \
     "$(rc_field "$(vf2 ledgerok)" '.runChecks.findingsChannel')" "driver-log"
@@ -1151,7 +1160,7 @@ OBSFLD="$(QA_ENGINE=jq bash "$TOOLSTREAM" extract-observed "${MCP}__browser_eval
 ( cd "$WORK2" && bash "$TOOLSTREAM" append observedfld "{\"tool\":\"${MCP}__browser_evaluate\",\"args\":{},\"resultDigest\":{\"len\":0,\"sha256\":\"x\"},\"responseBody\":\"[{\\\"type\\\":\\\"text\\\",\\\"text\\\":\\\"### Result (cut\",\"observed\":${OBSFLD}}" >/dev/null )
 jr_append "$WORK2" observedfld '{"event":"run_started"}'
 mk_ckpt "$WORK2" observedfld EC21
-for ENGINE in jq python3; do
+for ENGINE in $PART; do
   run_qv2 "$WORK2" "$ENGINE" realmcp >/dev/null 2>&1
   check "[$ENGINE] realmcp: real MCP shapes -> findingsChannel toolstream (was none)" \
     "$(rc_field "$(vf2 realmcp)" '.runChecks.findingsChannel')" "toolstream"
@@ -1207,7 +1216,7 @@ aw_run awprod "seq:2"
 vf4() { echo "$WORK4/.qa/runs/$1/verification.json"; }
 aw_verdict() { jq -r '.[] | select(.criterionId=="G1") | .verifierVerdict' "$(vf4 "$1")"; }
 aw_reasons() { jq -r '.[] | select(.criterionId=="G1") | .reasons | join(" | ")' "$(vf4 "$1")"; }
-for ENGINE in jq python3; do
+for ENGINE in $PART; do
   ( cd "$WORK4" && QA_ENGINE="$ENGINE" bash "$QAVERIFY" awok >/dev/null 2>&1 )
   check "[$ENGINE] api-write: probe bound to the sanctioned write probe -> pass" "$(aw_verdict awok)" "pass"
   ( cd "$WORK4" && QA_ENGINE="$ENGINE" bash "$QAVERIFY" awnoref >/dev/null 2>&1 )
@@ -1244,7 +1253,7 @@ exit 2
 POISONEOF
 chmod +x "$POISON2/scripts/classify-finding.sh"
 
-for ENGINE in jq python3; do
+for ENGINE in $PART; do
   ( cd "$WORK2" && QA_ENGINE="$ENGINE" bash "$QAVERIFY" thirdparty >/dev/null 2>&1 )
   check "[$ENGINE] fail-closed control: a third-party 500 exits 0 with a WORKING classifier" "$?" "0"
   ( cd "$WORK2" && QA_ENGINE="$ENGINE" bash "$POISON2/scripts/qa-verify.sh" thirdparty >/dev/null 2>&1 )
@@ -1280,7 +1289,7 @@ check "existing cases unchanged: forged has no __run-checks__ record" "$(rc_coun
 UX1='{"event":"finding_observed","criterionId":"ux-sweep:GET /notifications#sheet:panel","source":"ux","channel":"ux-detector","method":"i18n-script-mismatch","url":"#notif-list > li:nth-child(1)","status":"","originClass":"","statusClass":"","message":"Latin text on an ar page","detailRef":""}'
 UX2='{"event":"finding_observed","criterionId":"EC10","source":"ux","channel":"axe","method":"GET","url":"https://app.test/dashboard","status":500,"originClass":"third-party","statusClass":"fatal","message":"hostile ux entry shaped like the missing 500"}'
 uxproj() { jq -c '[.[] | {criterionId, persona, inRunVerdict, verifierVerdict, confidence, runChecks}] | sort_by(.criterionId, .persona)' "$1"; }
-for ENGINE in jq python3; do
+for ENGINE in $PART; do
   if [[ "$ENGINE" == python3 ]] && ! command -v python3 >/dev/null 2>&1; then continue; fi
   for pair in "$WORK:genuine" "$WORK:forged" "$WORK2:ledgerok" "$WORK2:ledgermiss" "$WORK2:misclass"; do
     root="${pair%%:*}"; base="${pair#*:}"

@@ -3,7 +3,9 @@
 # Inspired by opslane/verify's pure-bash preflight pattern (credited in README);
 # reimplemented with driver enumeration, build-id capture, and cross-origin detection.
 #
-# Reads: .qa/config.json (baseUrl, drivers[], auth.storageState)
+# Reads: .qa/config.json (baseUrl, browser, drivers[], auth.storageState)
+# Installs what the configured browser driver is missing (browser.autoInstall, section 5a), so a
+# first run can take several minutes.
 # Exits 0 = all clear; non-zero = abort (reason printed).
 #
 # Degrades gracefully when jq is absent — falls back to node if present, else grep.
@@ -78,8 +80,79 @@ else
   warn "auth.storageState not configured — criteria requiring auth will be blocked"
 fi
 
-# ── 5. Driver enumeration and ping ───────────────────────────────────────────
+# ── 5a. Browser driver: resolve it and make it available ─────────────────────
+# After the liveness and auth checks, so a dead app never triggers an install.
+# DRIVER stays "unknown" when it cannot be resolved here; the rest then behaves
+# as it does for Playwright.
+DRIVER="unknown"
+
+# The engine's scripts/browser. Skills may be linked (scripts/install.sh) or
+# copied without the engine's scripts/, so: real path, path as called, plugin root.
+find_browser_dir() {
+  local here="${BASH_SOURCE[0]%/*}" root
+  [[ "$here" != "${BASH_SOURCE[0]}" ]] || here="."
+  for root in "$(cd "$here" && pwd -P)/../../.." "$(cd "$here" && pwd -L)/../../.." "${CLAUDE_PLUGIN_ROOT:-}"; do
+    [[ -n "$root" && -f "$root/scripts/browser/install.js" ]] || continue
+    (cd "$root/scripts/browser" && pwd -P)
+    return 0
+  done
+  return 1
+}
+
+# Prints "<kind>\t<text>" lines: driver | info | warn | abort, then "done". Its exit status is lost in
+# the process substitution below, so a missing "done" is how a killed node shows. QA_CONFIG is passed on because
+# .qa/runs/latest may still name the previous run at this point.
+resolve_and_ensure_driver() {
+  QA_CONFIG="$CONFIG_FILE" node -e '
+    const fs = require("fs");
+    const dir = process.argv[1];
+    const say = (kind, text) => {
+      for (const line of String(text).split("\n")) fs.writeSync(1, `${kind}\t${line}\n`);
+    };
+    try {
+      const { resolveDriver } = require(`${dir}/config.js`);
+      const { ensure, findAgentBrowser } = require(`${dir}/install.js`);
+      const cfg = resolveDriver(process.cwd(), process.env);
+      say("driver", cfg.driver);
+      say("info", `Browser driver: ${cfg.driver} (${cfg.source})`);
+      if (cfg.notice) say("info", cfg.notice);
+      const result = ensure(cfg, process.env, { log: (line) => say("info", line) });
+      const usable = result.ok && !result.restartRequired;
+      if (result.message) say(usable ? "warn" : "abort", result.message);
+      else if (!usable) say("abort", `The ${cfg.driver} browser driver is not available`);
+      if (usable && cfg.driver !== "playwright") {
+        const found = findAgentBrowser(cfg, process.env);
+        say("info", `agent-browser ${found.version} (${found.path}) — OK`);
+      }
+    } catch (err) {
+      say("abort", err.message);
+    }
+    say("done", "");
+  ' "$1"
+}
+
+if ! command -v node &>/dev/null; then
+  warn "node not found — the browser driver was not resolved or checked; agent-browser cannot be driven without node"
+elif ! BROWSER_DIR="$(find_browser_dir)"; then
+  warn "scripts/browser not found beside this skill — the browser driver was not resolved or checked"
+else
+  DRIVER_ERROR=""; DRIVER_CHECKED=0
+  while IFS=$'\t' read -r kind text; do
+    case "$kind" in
+      driver) DRIVER="$text" ;;
+      info)   info "$text" ;;
+      warn)   warn "$text" ;;
+      done)   DRIVER_CHECKED=1 ;;
+      abort)  DRIVER_ERROR="${DRIVER_ERROR:+$DRIVER_ERROR$'\n'}$text" ;;
+    esac
+  done < <(resolve_and_ensure_driver "$BROWSER_DIR")
+  [[ -z "$DRIVER_ERROR" ]] || abort "$DRIVER_ERROR"
+  [[ "$DRIVER_CHECKED" -eq 1 ]] || abort "The browser driver check did not finish (node stopped early) — run pre-flight again"
+fi
+
+# ── 5b. Driver enumeration and ping ──────────────────────────────────────────
 # Resolve CDP endpoint per platform preset.
+# scripts/browser/config.js presetEndpoint() holds the same table; change both together.
 resolve_cdp_endpoint() {
   local preset="$1"
   case "$preset" in
@@ -102,11 +175,26 @@ resolve_cdp_endpoint() {
 ping_driver() {
   local label="$1" endpoint="$2"
   if [[ "$endpoint" == "managed" ]]; then
-    info "Driver [$label]: managed Playwright (zero-config) — OK"
+    case "$DRIVER" in
+      agent-browser|both) info "Driver [$label]: managed browser (agent-browser) — OK" ;;
+      *)                  info "Driver [$label]: managed Playwright (zero-config) — OK" ;;
+    esac
     return 0
   fi
+  # The same patterns as BARE_ENDPOINT and CDP_URL in scripts/browser/config.js. The value itself is never printed: it
+  # can hold a password or a token, also in the path or the query.
+  local url_re='^(https?|wss?)://([^[:space:]/?#@]*@)?([A-Za-z0-9._-]+|\[[0-9A-Fa-f:.]+\])(:[0-9]+)?(/[^[:space:]?#@]*)?([?#][^[:space:]]*)?$'
+  local bare_re='^([^[:space:]/?#@]*@)?([A-Za-z0-9._-]+|\[[0-9A-Fa-f:.]+\]):[0-9]+(/[^[:space:]?#@]*)?([?#][^[:space:]]*)?$'
+  if [[ "$endpoint" != -* && "$endpoint" =~ $bare_re ]]; then endpoint="http://$endpoint"; fi
+  [[ "$endpoint" =~ $url_re ]] \
+    || abort "Driver [$label]: cdpEndpoint must be an http://, https://, ws:// or wss:// URL, or host:port, with special characters in a password percent-encoded"
+  local scheme="${BASH_REMATCH[1]}" login="${BASH_REMATCH[2]}" host="${BASH_REMATCH[3]}${BASH_REMATCH[4]}"
+  local base="${BASH_REMATCH[5]%/}" query="${BASH_REMATCH[6]%%#*}"
+  endpoint="$scheme://$host"
+  # A ws(s) URL names one browser or a gateway; the version is asked over http at the same host.
+  case "$scheme" in ws) scheme=http; base="" ;; wss) scheme=https; base="" ;; esac
   local status
-  status=$(curl -s -o /dev/null -w "%{http_code}" --max-time 5 "${endpoint}/json/version" 2>/dev/null || true)
+  status=$(curl -s -g -o /dev/null -w "%{http_code}" --max-time 5 -- "$scheme://$login$host$base/json/version$query" 2>/dev/null || true)
   [[ -n "$status" ]] || status="000"
   case "$status" in
     2*) info  "Driver [$label]: CDP at $endpoint — OK (HTTP $status)" ;;
@@ -230,6 +318,7 @@ fi
 # MCP config files a harness reads are scanned for a Playwright server entry
 # carrying --save-session. (The capture hook re-checks for a real log at the
 # run's 3rd browser call.)
+# Only for the Playwright driver: agent-browser keeps its own action log.
 # (not jq_get: its `// empty` would turn an explicit false into "unset")
 if command -v jq &>/dev/null; then
   SAVE_SESSION_CFG=$(jq -r 'if .humanInteraction.saveSession == false then "false" else "true" end' "$CONFIG_FILE" 2>/dev/null || echo true)
@@ -239,7 +328,7 @@ else
   SAVE_SESSION_CFG=true
   grep -q '"saveSession"[[:space:]]*:[[:space:]]*false' "$CONFIG_FILE" 2>/dev/null && SAVE_SESSION_CFG=false
 fi
-if [[ "$SAVE_SESSION_CFG" != "false" ]]; then
+if [[ "$SAVE_SESSION_CFG" != "false" && "$DRIVER" != "agent-browser" && "$DRIVER" != "both" ]]; then
   SS_STATE="absent"
   case "$(printf '%s' "${PLAYWRIGHT_MCP_SAVE_SESSION:-}" | tr '[:upper:]' '[:lower:]')" in
     1|true|yes|on) SS_STATE="detected (PLAYWRIGHT_MCP_SAVE_SESSION)" ;;

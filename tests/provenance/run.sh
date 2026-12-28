@@ -50,6 +50,10 @@ ACTION_UNBOUND="evidence/C5/action-trace.json"
 printf '%s' '{"criterion_id":"C7","run_id":"r1","kind":"bake","readBack":{"anything":"NOT-IN-TOOLSTREAM-XYZ"},"multiplicity":"1","provenance":{"sourceRef":"seq:9999","boundAt":"2026-10-01T00:00:00Z"}}' > "$WORK/.qa/runs/r1/evidence/C7/bake-read-back.json"
 BAKE_SOURCEREF_DANGLING="evidence/C7/bake-read-back.json"
 
+# run r2big: an event larger than a pipe holds must still be found (it was refused as "names no event").
+mkdir -p "$WORK/.qa/runs/r2big"; jq -cn '{seq:1,tool:"mcp__x__browser_evaluate",args:{function:("line\n"*60000)}}' > "$WORK/.qa/runs/r2big/toolstream.jsonl"
+check "a --source-ref to a large event is accepted" "$( cd "$WORK" && bash "$REC" r2big C1 probe --status 403 --shape '{}' --ok true --source-ref seq:1 2>/dev/null )" "evidence/C1/network-response.json"
+
 # run r3: evidence recorded, but NO toolstream.jsonl ever written for it.
 BAKE_NOTOOLSTREAM="$( cd "$WORK" && bash "$REC" r3 C1 bake --read-back '{"x":1}' --multiplicity 1 )"
 

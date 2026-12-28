@@ -1,6 +1,6 @@
 ---
 name: driving-browser-qa
-description: Use when executing a QA criterion that requires driving the browser — navigating pages, filling forms, clicking elements, and reading the resulting DOM, network responses, and console output to produce a verdict with evidence. Covers driver selection (managed Playwright vs. attended CDP), the snapshot-act-wait loop, React input mechanics, RTL/Arabic text interaction, and the pre-flight gate. Pairs with verifying-backend-persistence for baking steps and probing-apis-through-browser for network probing.
+description: Use when executing a QA criterion that requires driving the browser — navigating pages, filling forms, clicking elements, and reading the resulting DOM, network responses, and console output to produce a verdict with evidence. Covers driver selection (agent-browser or Playwright, managed or attended), the snapshot-act-wait loop, React input mechanics, RTL/Arabic text interaction, and the pre-flight gate. Pairs with verifying-backend-persistence for baking steps and probing-apis-through-browser for network probing.
 ---
 
 # Driving Browser QA
@@ -21,29 +21,36 @@ Run `scripts/preflight.sh` before the first criterion. It reads `.qa/config.json
 
 1. Checks app liveness at `baseUrl` (aborts if unreachable or non-2xx/3xx).
 2. Verifies `auth.storageState` file exists and warns if older than 30 minutes.
-3. Enumerates every driver in the pool; resolves its platform-preset CDP endpoint and pings it; warns on unreachable (does not abort — the criterion that needs it will be blocked).
+3. Resolves the browser driver (`browser.driver`), installs what is missing, prints which one this run uses, and **aborts** if it cannot be used. Then pings each `drivers[]` entry at its platform-preset CDP endpoint; an unreachable one only warns (the criterion that needs it will be blocked).
 4. Detects a cross-origin `apiOrigin` and notes that CORS+credentials will be needed for probing.
 5. Captures the running build/deploy ID (Vercel `x-vercel-deployment-id` header, Next.js `buildId`, or ETag) and compares to the previous run — warns if unchanged so you know whether a fix is actually live.
 
-**Abort conditions:** app down, `baseUrl` missing, `auth.storageState` path configured but file absent.  
+**Abort conditions:** app down, the browser driver not usable, `baseUrl` missing, `auth.storageState` path configured but file absent.  
 **Never print secrets.** Sessions persist via `storageState`, not credentials in logs.
 
 ## Driver Selection
 
-Read `drivers` from `.qa/config.json`. Default driver is the **managed Playwright MCP browser** (preset `managed`; zero-config, any OS). Attended CDP — attaching to your logged-in Chrome — is opt-in via a platform preset:
+`browser.driver` in `.qa/config.json` is `both` (default), `agent-browser` or `playwright`. Pre-flight resolves it; use that driver for the whole run.
+
+- **agent-browser / both:** `bash <this skill's base directory>/../../scripts/browser.sh <capability> '<json>'`.
+- **playwright:** the Playwright MCP tools of the same names.
+
+**Read [`references/driver-capabilities.md`](./references/driver-capabilities.md) before the first browser call.** It owns the agent-browser rules (scoped snapshots, sign-in, payload files, secrets, lanes, exit codes) and the capability table.
+
+The browser is a managed one (preset `managed`; zero-config, any OS). Attended CDP — attaching to your logged-in Chrome — is opt-in via a platform preset in `drivers`:
 
 | Preset | CDP endpoint resolved |
 |---|---|
-| `managed` | Managed Playwright (no CDP) |
+| `managed` | A browser the driver starts itself (no CDP) |
 | `windows+wsl` | nameserver IP from `/etc/resolv.conf`:9222 (WSL2 NAT networking); falls back to `http://localhost:9222` if no nameserver is found (mirrored networking — set an explicit `cdpEndpoint` to override) |
 | `windows` | `http://localhost:9222` |
 | `wsl` | `http://localhost:9222` (a CDP server running inside WSL itself) |
 | `linux` | `http://localhost:9222` |
 | `mac` | `http://localhost:9222` |
 
-**Sequential by default.** Only criteria tagged `independent`/`read-only` in the checklist, or deliberate race tests, fan out across the pool. Never parallelize write criteria.
+**Sequential by default.** Only criteria tagged `independent`/`read-only` in the checklist, or deliberate race tests, fan out. Never parallelize write criteria.
 
-Reference browser tools by **capability** — the Playwright MCP tool name is in parentheses so a new driver drops in by changing only the config. For the exact capability→tool mapping per driver (Playwright/CDP, Stagehand, browser-use) and which drivers lack the **diagnostic tier** (`evaluate`, console, network response body) the differentiators need, see [`references/driver-capabilities.md`](./references/driver-capabilities.md). Put any criterion whose verdict depends on baking / API reconciliation / probing on a driver with the diagnostic tier (Playwright/CDP); if a configured driver lacks a needed capability, record that step `blocked` — never a faked pass.
+Reference browser tools by **capability**. Both supported drivers have the **diagnostic tier** (`evaluate`, console, network response body) that baking, API reconciliation and probing need; agentic drivers usually do not. If a configured driver lacks a needed capability, record that step `blocked` — never a faked pass.
 
 ## Interaction Discipline (ADR-0015)
 
@@ -63,7 +70,11 @@ the observe-round, and the UX detectors all depend on it and are never flagged.
 
 ### Driver launch + per-criterion delta-slice
 
-**Opt-in — only when the Playwright MCP is run with `--save-session`.** The default managed
+**On agent-browser** the independent action log is on when `humanInteraction.saveSession`
+is `true` (the default). Run `browser.sh session-log` before the act, note its `count` as `N`, and after the
+act (the log is written as part of each act) pass its `path` as `--session-log` and `N` as `--session-from` (step 3 below). No copy is needed.
+
+**On Playwright it is opt-in — only when the MCP is run with `--save-session`.** The default managed
 instance does NOT set it; if the driver's Playwright MCP is configured with `--save-session`
 (add it to that server's args, or start the harness with `PLAYWRIGHT_MCP_SAVE_SESSION=true` and
 `PLAYWRIGHT_MCP_OUTPUT_DIR=.playwright-mcp` in its environment — the only route for the plugin's
@@ -84,7 +95,7 @@ two representations (agent-reported tool calls vs. the independent code log).
 
 Because the file is per-run, not per-criterion, each criterion must be **sliced out of it** — and the slice must be derived from the REAL file by the evidence writer, not hand-transcribed (tamper-evidence, ADR-0015 / final-review #2):
 
-1. **Before** a `human-action` criterion's act phase, snapshot the baseline count:
+1. **Before** a `human-action` criterion's act phase (Playwright), snapshot the baseline count:
    `N = parse-session-log.js(session.md).length`. Record `N`.
 2. **After** the act, copy the current `session.md` into the run dir (e.g. `evidence/<crit>/session.md`) for audit.
 3. Pass the phase-tagged `steps` (including each evaluate step's `payload`) AND the real log to
@@ -95,8 +106,8 @@ Because the file is per-run, not per-criterion, each criterion must be **sliced 
    acts at a time, so the delta is exactly this criterion's calls.
 
 For a **tagged-parallel fan-out criterion** (the rare non-sequential case, see
-`fanning-out-criteria`), launch that criterion with its OWN `--output-dir` so its
-`session.md` is naturally scoped instead of delta-sliced.
+`fanning-out-criteria`), its log is its own: on agent-browser pass the same `--lane <name>` to
+`session-log`; on Playwright launch it with its OWN `--output-dir`.
 
 ### Mandatory before/after state fingerprints (Check 3)
 
@@ -126,10 +137,10 @@ one-off ad hoc read:
 
 ## Session Lifecycle
 
-1. Load `auth.storageState` into the session context before the first navigation.
-2. Run all steps for one criterion inside a single isolated browser context.
-3. Persist the final `storageState` back to disk after the last criterion that modifies auth.
-4. Close the context (take snapshot, close tab — `browser_close`) after the criterion resolves.
+1. Load `auth.storageState` into the session before the first navigation (agent-browser: `browser.sh open-session --state <file>`; refused when the session attaches to a person's own browser, which keeps its own sign-in).
+2. Run all steps for one criterion inside a single isolated session.
+3. Persist the final `storageState` back to disk after the last criterion that modifies auth (agent-browser: `browser.sh save-state --out <file>`).
+4. On Playwright close the context (`browser_close`) after the criterion resolves. On agent-browser keep the run's one session and end the run with `browser.sh close-run`.
 
 ## The Observe-Round
 
@@ -143,7 +154,7 @@ inject `scripts/observe.js` via `browser_evaluate`. It is idempotent (`window.__
 guard) — re-injecting it at the top of every criterion is a safe no-op. On install it patches
 `console.error`/`warn`, `window.onerror`, `unhandledrejection`, `fetch`, and `XMLHttpRequest` to
 buffer entries; it is read-only and never issues a request of its own. **Pass the file VERBATIM**
-(wrapping it as `() => { <file> }` and re-indenting are fine): the block-hook recognizes the shipped
+(on agent-browser `{"filename":"<path>"}` does it; wrapping it as `() => { <file> }` and re-indenting are fine): the block-hook recognizes the shipped
 source byte-for-byte (whitespace aside) and allows it; an edited, trimmed, or comment-stripped copy
 is classified like any other payload and its `window.fetch` wrapper gets it denied as mutating.
 
@@ -163,7 +174,7 @@ is silently lost. SPA in-page routing (`pushState`/`replaceState`, no full load)
    invoking the round, so this call both re-installs and returns the first post-nav round payload
    in one `browser_evaluate` call. It never throws on a document it has never run on.
 2. **Immediately also call the driver-backed `browser_console_messages` and
-   `browser_network_requests` MCP tools** — these are backed by the Playwright driver itself, not
+   `browser_network_requests`** — these are backed by the driver itself, not
    in-page JS, so they **survive navigation** and are the **source of truth for the load window**:
    every console error and every request (including the navigating document request and anything
    fired by inline `<script>`/early page code) that happened before step 1's interceptor could
@@ -176,7 +187,8 @@ is silently lost. SPA in-page routing (`pushState`/`replaceState`, no full load)
    switch, logout recovery. qa-verify fails the run (`__run-checks__`) on each navigate not
    followed by `browser_network_requests` before the next one, and since 0.9.0 the block-hook
    **denies the next `browser_navigate`** until you have made that call (`enforcement.loadWindowGate:
-   false` turns the live deny off; the verify-time check stays). If a navigate is denied, call
+   false` turns the live deny off; the verify-time check stays). On agent-browser `browser_navigate`
+   makes and records the network read itself and prints the failures; read them. If a navigate is denied, call
    `browser_network_requests` and retry it.
 
 **Per round, for every step inside a criterion:**
@@ -186,9 +198,9 @@ is silently lost. SPA in-page routing (`pushState`/`replaceState`, no full load)
    { round, console[], network[], domDigest: { liveText, interactive[] }, ux[], axe }
    ```
    `ux[]` is empty until `ux-detectors.js` has been injected on the current document (the always-on UX sweep below does that on every new document).
-   **How the findings are captured (0.9.0).** The Playwright MCP wraps every result in a content array with markdown (`### Result` ...), so the raw `responseBody` the capture hook keeps (capped at 4000 bytes) is never the observe JSON itself — the wrapper is usually cut mid-string. The capture hook therefore extracts `console[]`/`network[]` from the FULL response into a compact `observed` field on the toolstream event (and `browser_network_requests`' `[GET] url => [200]` list likewise), and qa-verify's findings channel reads that. If the hook reports **"findings-channel check FAILED"** after your first observe round, the run is not being captured — fix the call (full object, verbatim `observe.js`) before continuing; otherwise the run verifies `UNVERIFIED`.
+   **How the findings are captured (0.9.0).** Both drivers' results arrive wrapped: the Playwright MCP puts every result in a content array with markdown (`### Result` ...), so the raw `responseBody` the capture hook keeps (capped at 4000 bytes) is never the observe JSON itself — the wrapper is usually cut mid-string. The capture hook therefore extracts `console[]`/`network[]` from the FULL response into a compact `observed` field on the toolstream event (and `browser_network_requests`' `[GET] url => [200]` list likewise), and qa-verify's findings channel reads that. If the hook reports **"findings-channel check FAILED"** after your first observe round, the run is not being captured — fix the call (full object, verbatim `observe.js`) before continuing; otherwise the run verifies `UNVERIFIED`.
    - **A truncated `domDigest` is now the EXPECTED loss — re-observe, do not treat it as evidence loss.** The DOM inventory is reconstructible by calling `__qaObserve` again; the console/network arrays of a round that already happened are not. So a round whose captured response is cut off mid-`domDigest` is the cap working as designed: re-observe to get a fresh digest, and keep the `console[]`/`network[]` you already have. Never record a criterion `blocked`/`error`, and never discount a finding, because a digest came back truncated.
-   - `domDigest.interactive` lists visible buttons/links/inputs with `data-testid`/label/href — this is the snapshot substitute for finding what to act on next. It does not carry a Playwright ref, so build a selector from it (prefer `[data-testid="…"]`) and pass that as the act call's `target` — `browser_click`/`browser_evaluate` accept a unique CSS selector, not only a snapshot ref. Fall back to `scripts/click-by-text.js` for RTL/label-only targeting, or a one-off `browser_snapshot` only when no stable selector exists.
+   - `domDigest.interactive` lists visible buttons/links/inputs with `data-testid`/label/href — this is the snapshot substitute for finding what to act on next. It does not carry a snapshot ref, so build a selector from it (prefer `[data-testid="…"]`) and pass that as the act call's `target` — `browser_click`/`browser_evaluate` accept a unique CSS selector, not only a snapshot ref. Fall back to `scripts/click-by-text.js` for RTL/label-only targeting, or a one-off `browser_snapshot` only when no stable selector exists.
    - `console[]` and `network[]` are DRAINED since the previous round — every console error/warning, `window.onerror`, unhandled rejection, and fetch/XHR that happened between rounds is already in this payload.
 2. **Act.** Click (`browser_click`), type (`browser_type`), fill form (`browser_fill_form`), select (`browser_select_option`), or drag (`browser_drag` from one element to another — e.g. a kanban/dnd-kit card onto a column; `browser_drop` for dropping external data onto a target) using the selector from step 1 — a SEPARATE call from the observe. Per the interaction discipline (ADR-0015, [`references/interaction-discipline.md`](./references/interaction-discipline.md)), the act itself is UI-only; `browser_evaluate` on this path is reserved for the logged `nonUiActionReason` opt-out (§ below), never a routine substitute for typing/clicking.
 3. **Wait.** After every mutation, wait for the expected next state before asserting (`browser_wait_for`) — still a separate call. Never assert immediately after an act — React renders are async.
@@ -213,7 +225,7 @@ driver so the capture hook hashes the saved file, then record it so it is bound 
    `record-evidence.sh <run-id> <criterion-id> screenshot --phase <before|after> [--persona <id>] [--label <token>]`.
    With no other flag it binds the newest captured, unclaimed `browser_take_screenshot` and copies its
    file into the evidence dir (a no-op when the driver already saved it there). Pass `--file <path>`
-   when the driver wrote somewhere else — the Playwright MCP resolves a relative `filename` against
+   when the driver wrote somewhere else — agent-browser saves exactly where `filename` says; the Playwright MCP resolves a relative `filename` against
    its **workspace root**, which is not always the project root, and refuses absolute paths outside
    it; the capture hook records where the file actually landed. Extra shots of one criterion take
    `--label` (`screenshot-after-table.png`).
@@ -337,8 +349,9 @@ When a fix is expected to be deployed, compare the build ID captured in pre-flig
 | `scripts/observe.js` | Install-once observe-round: drains console + network since last round, returns compact `domDigest` (ADR-0006). Payload key order is `{round, console, network, domDigest, ux, axe}` — errors before the bulky digest, so the capture hook's 4000-byte cap sacrifices the re-observable digest |
 | `scripts/react-set-input.js` | Read-only (ADR-0015): reads a React-controlled input's current value/validity back for assertion |
 | `scripts/click-by-text.js` | Resolve-only (ADR-0015): finds an element by visible text (LTR/RTL-safe), returns its selector/href; act via `browser_click` |
-| `scripts/parse-session-log.js` | Classifies `session.md` (`--save-session`) Playwright code into `{class, mutating, code}` — bridges tool calls to code |
-| `scripts/preflight.sh` | App liveness + driver ping + auth check + build-ID capture |
+| `scripts/parse-session-log.js` | Classifies the independent action log (Playwright `session.md` or agent-browser steps) into `{class, mutating, code}` — bridges tool calls to code |
+| `../../scripts/browser.sh` | The agent-browser driver: capability calls, sessions, sign-in, action log (`browser.sh help`) |
+| `scripts/preflight.sh` | Browser driver + app liveness + driver ping + auth check + build-ID capture |
 | `../checkpointing-qa-memory/scripts/record-evidence.sh … screenshot` | Bind a `browser_take_screenshot` file to its captured call and file it under the criterion's evidence dir (0.10.0) |
 
 ---

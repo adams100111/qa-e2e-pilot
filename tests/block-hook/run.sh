@@ -377,6 +377,11 @@ wp_hook "$(wp_payload 'return await probe({"url": "/api/x", "method": "POST"});'
 check "write probe: allowWrite missing -> denied" "$RC" "2"
 wp_hook "$(jq -cn --arg f "async () => { ${PROBE_SRC//fetch(url, init)/fetch(url, Object.assign(init, {method: 'DELETE'}))} $OK_CALL }" '{function: $f}')"
 check "write probe: an edited backend-probe.js -> denied" "$RC" "2"
+CBT_SRC="$(cat "$ROOT/skills/driving-browser-qa/scripts/click-by-text.js")"
+wp_hook "$(jq -cn --arg f "() => ${CBT_SRC}(\"Manage\")" '{function: $f}')"
+check "click-by-text.js only finds an element, so it is allowed" "$RC" "0"
+wp_hook "$(jq -cn --arg f "() => { ${CBT_SRC}(\"Manage\"); document.querySelector('a').click(); }" '{function: $f}')"
+check "a click added after click-by-text.js is still denied" "$RC" "2"
 wp_hook '{"function":"() => fetch(\"/api/x\", {\"method\": \"POST\"})"}'
 check "classifier: a JSON-quoted method key is now recognised as a write -> denied" "$RC" "2"
 contains "write probe: the generic denial points at the sanctioned path" "$OUT" "sanctioned write probe"
@@ -393,5 +398,32 @@ rm -rf "$LW/.qa/runs/latest"
 lw_hook jq
 check "load-window: no active run -> allow (fail-open)" "$RC" "0"
 rm -rf "$LW"
+
+# --- agent-browser: raw calls during a run, and the wrapper's own event names (ADR-0038) ---
+AB="$(mktemp -d)"; mkdir -p "$AB/.qa/runs/r1"; echo r1 > "$AB/.qa/runs/latest"
+ab_raw() { OUT="$(cd "$AB" && jq -cn --arg c "$1" '{tool_name:"Bash",tool_input:{command:$c}}' | QA_ENGINE="${2:-}" bash "$HOOK" 2>/dev/null)"; RC=$?; }
+printf '%s\n' '{"seq":1,"tool":"agent-browser__browser_click","args":{}}' > "$AB/.qa/runs/r1/toolstream.jsonl"
+for c in 'agent-browser --session x click "#a"' 'cd /x && agent-browser click @e1' 'FOO=1 timeout 20 agent-browser open http://a' '/usr/bin/agent-browser eval 1' 'npx agent-browser@0.45.1 fill @e1 x' 'x=$(agent-browser get url)' $'true\nagent-browser close --all' 'if true; then agent-browser click a; fi' "bash -c 'agent-browser click a'" '"agent-browser" click a' 'A=agent-browser; $A click a' "eval 'agent-browser click a'" '\agent-browser click a' '! agent-browser click a' 'uv run agent-browser click a' 'timeout --signal KILL 5 agent-browser click a' 'x="$(agent-browser click a)"' "echo 'agent-browser click a' | sh" $'bash <<E\nagent-browser click a\nE'; do
+  ab_raw "$c"; check "raw agent-browser is denied: ${c:0:44}" "$RC" "2"
+done
+contains "the denial names the recorded command" "$OUT" "scripts/browser.sh"
+LONG="timeout$(printf ' -a 5%.0s' $(seq 400)) foo agent-browser"; S0=$SECONDS; ab_raw "$LONG"; check "a long odd command is read quickly" "$(( SECONDS - S0 < 5 ))" "1"
+ab_raw 'agent-browser click @e1' python3; check "raw agent-browser is denied on the python3 path" "$RC" "2"
+for c in 'agent-browser --version' 'agent-browser skills get core' 'agent-browser session list' 'grep -rn agent-browser docs' 'git commit -m "feat: agent-browser click"' "echo 'x; agent-browser click a'" 'ls node_modules/agent-browser/bin' 'bash scripts/browser.sh browser_click {}' 'command -v agent-browser' 'if ! command -v agent-browser >/dev/null; then echo no; fi' 'export DRIVER=agent-browser' 'QA_DRIVER=agent-browser bash tests/x.sh' 'case $d in agent-browser) echo a;; esac' 'agent-browser get --help' $'cat <<EOF\nagent-browser click\nEOF' 'ls'; do
+  ab_raw "$c"; check "not denied: ${c:0:44}" "$RC" "0"
+done
+rm "$AB/.qa/runs/r1/toolstream.jsonl"; echo '{}' > "$AB/.qa/runs/r1/run-manifest.json"
+ab_raw 'agent-browser click @e1'; check "denied before the run's first browser act too" "$RC" "2"
+echo '{"browser":{"driver":"playwright"}}' > "$AB/.qa/config.json"; ab_raw 'agent-browser click @e1'; check "not when the project drives with Playwright" "$RC" "0"; rm "$AB/.qa/config.json"
+printf '%s\n' '{"seq":1,"tool":"mcp__plugin_playwright_playwright__browser_click","args":{}}' > "$AB/.qa/runs/r1/toolstream.jsonl"
+ab_raw 'agent-browser click @e1'; check "a run on Playwright does not gate other agent-browser work" "$RC" "0"
+printf '%s\n' '{"seq":1,"tool":"agent-browser__browser_navigate","args":{}}' > "$AB/.qa/runs/r1/toolstream.jsonl"
+(cd "$AB" && printf '%s' '{"tool_name":"agent-browser__browser_navigate","tool_input":{"url":"x"}}' | bash "$HOOK" >/dev/null 2>&1); check "load-window gate covers agent-browser events" "$?" "2"
+BIG="$(head -c 200000 /dev/zero | tr '\0' x)"
+jq -Rs '{tool_name:"mcp__plugin_playwright_playwright__browser_evaluate",tool_input:{function:("/*"+.+"*/ () => fetch(\"/x\",{method:\"POST\"})")}}' <<< "$BIG" | (cd "$AB" && bash "$HOOK" >/dev/null 2>&1); check "a padded mutating payload is still denied" "$?" "2"
+touch -t 202001010000 "$AB"/.qa/runs/r1/*
+ab_raw 'agent-browser click @e1'; check "a finished run does not gate later work" "$RC" "0"
+rm -rf "$AB"
+check "plugin.json sends Bash to this hook" "$(jq -r '.hooks.PreToolUse[0].matcher|startswith("Bash|")' "$ROOT/.claude-plugin/plugin.json")" "true"
 
 echo "---"; echo "PASS=$PASS FAIL=$FAIL"; [[ "$FAIL" -eq 0 ]]

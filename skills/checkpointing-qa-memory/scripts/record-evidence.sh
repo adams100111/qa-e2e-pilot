@@ -151,7 +151,9 @@ SOURCE_REF_HELP="pass --source-ref seq:<N> naming the toolstream event (its \"se
 toolstream_has_seq() {
   local tsf="$1" n="$2"
   if has_jq; then
-    jq -R -e --argjson n "$n" 'try (fromjson | select(type == "object" and .seq == $n)) catch empty' "$tsf" 2>/dev/null | grep -q .
+    # No pipe into `grep -q`: it stops reading at the first line, and under pipefail a large event then
+    # counts as not found, because jq dies writing the rest of it.
+    jq -n -R -e --argjson n "$n" 'any(inputs; try (fromjson | type == "object" and .seq == $n) catch false)' "$tsf" >/dev/null 2>&1
   else
     python3 - "$tsf" "$n" <<'PYEOF'
 import json, sys
@@ -474,10 +476,10 @@ PYEOF
 # to key order, which json.dump preserves the same as the jq writer's field
 # order) to the jq path (Fix #27 parity discipline).
 write_py_action_trace() {
-  local file="$1" run_id="$2" crit_id="$3" action="$4" steps="$5" session_calls="$6" fingerprints="${7:-}" fp_target="${8:-}" provenance_json="${9:-}"
-  python3 - "$file" "$run_id" "$crit_id" "$action" "$steps" "$session_calls" "$(ts)" "$fingerprints" "$fp_target" "$provenance_json" <<'PYEOF'
+  local file="$1" run_id="$2" crit_id="$3" action="$4" steps="$5" session_calls="$6" fingerprints="${7:-}" fp_target="${8:-}" provenance_json="${9:-}" typed_policy="${10:-}"
+  python3 - "$file" "$run_id" "$crit_id" "$action" "$steps" "$session_calls" "$(ts)" "$fingerprints" "$fp_target" "$provenance_json" "$typed_policy" <<'PYEOF'
 import json, sys
-file_path, run_id, crit_id, action, steps, session_calls, now, fingerprints, fp_target, provenance_json = sys.argv[1:11]
+file_path, run_id, crit_id, action, steps, session_calls, now, fingerprints, fp_target, provenance_json, typed_policy = sys.argv[1:12]
 def smart(v):
     try:
         return json.loads(v)
@@ -491,6 +493,8 @@ data = {
     "actionUnderTest": smart(action),
     "steps": smart(steps),
 }
+if typed_policy:
+    data["dataPolicy"] = json.loads(typed_policy)
 # "" = neither --session-calls nor --session-log was given: no sessionCalls
 # key at all (provenance.sh then binds the act-phase steps), never an
 # explicit [] (which is the AC-1 forged-trace signal).
@@ -720,6 +724,7 @@ print(json.dumps({'before': smart(os.environ['FP_B']), 'after': smart(os.environ
     provenance_json="$(build_provenance_json "$source_ref")"
     extra_fields+=(provenance "$provenance_json")
   fi
+  [[ -z "$TYPED_POLICY" ]] || extra_fields+=(dataPolicy "$TYPED_POLICY")
 
   # sessionCalls is written only when it was supplied (--session-calls) or
   # derived (--session-log). Absent both, the key is OMITTED: 0.8.1 wrote an
@@ -735,7 +740,7 @@ print(json.dumps({'before': smart(os.environ['FP_B']), 'after': smart(os.environ
   if has_jq; then
     write_jq "$file" "$run_id" "$crit_id" "action-trace" actionUnderTest "$action" steps "$steps" ${sc_fields[@]+"${sc_fields[@]}"} ${extra_fields[@]+"${extra_fields[@]}"}
   elif has_py; then
-    write_py_action_trace "$file" "$run_id" "$crit_id" "$action" "$steps" "$session_calls" "$fingerprints" "$fp_target" "$provenance_json"
+    write_py_action_trace "$file" "$run_id" "$crit_id" "$action" "$steps" "$session_calls" "$fingerprints" "$fp_target" "$provenance_json" "$TYPED_POLICY"
   else
     die "record-evidence.sh needs either 'jq' or 'python3' to write JSON safely; neither was found on PATH."
   fi
@@ -1156,11 +1161,23 @@ PYEOF
 # entry point
 # ---------------------------------------------------------------------------
 
+# typed_policy <run-id> <steps-json> — the data policy rules the typed values break (checkpoint.sh owns
+# the check), as a JSON list, or nothing when the run enforces no policy.
+typed_policy() (
+  lib="${BASH_SOURCE[0]%/*}"; [[ "$lib" == "${BASH_SOURCE[0]}" ]] && lib="."
+  [[ -f "$(run_dir "$1")/effective-config.json" ]] || exit 0
+  tf="$(umask 077; mktemp "${TMPDIR:-/tmp}/qa-dp.XXXXXX")" || { echo '["unchecked"]'; exit 0; }
+  trap 'rm -f "$tf"' EXIT
+  printf '{"steps":%s}' "$2" > "$tf"
+  "$BASH" "${lib}/checkpoint.sh" --policy-rules "$1" "$tf" || echo '["unchecked"]'
+)
+
 main() {
   [[ $# -ge 3 ]] || die "Usage: record-evidence.sh <run-id> <criterion-id> <kind> [--persona <id>] [--key val ...]\n       kind: bake | computed | probe | action-trace | identity | screenshot"
 
   local run_id="$1" crit_id="$2" kind="$3"
   shift 3
+  local item
 
   # Fix 28: reject a path-traversal run-id/criterion-id BEFORE it can reach
   # evidence_dir()'s path building.
@@ -1169,6 +1186,23 @@ main() {
 
   # Validate kind up front (also used to name the artifact for error text).
   artifact_for_kind "$kind" >/dev/null
+
+  # Under an enforced data policy the typed values are checked now: later they can be masked.
+  TYPED_POLICY=""
+  if [[ "$kind" == "action-trace" ]]; then
+    local given_steps="" prev=""
+    for item in "$@"; do [[ "$prev" == "--steps" ]] && given_steps="$item"; prev="$item"; done
+    [[ -z "$given_steps" ]] || TYPED_POLICY="$(typed_policy "$run_id" "$given_steps")"
+  fi
+
+  # Values that were typed as secrets in this run never reach the evidence (scripts/browser/secrets.js).
+  if [[ -f "$(run_dir "$run_id")/.browser-secrets" ]]; then
+    local lib="${BASH_SOURCE[0]%/*}" given=$# clean=()
+    [[ "$lib" == "${BASH_SOURCE[0]}" ]] && lib="."
+    while IFS= read -r -d '' item; do clean+=("$item"); done < <(node "${lib}/../../../scripts/browser/secrets.js" args "$(run_dir "$run_id")" "$@")
+    [[ "${#clean[@]}" -eq "$given" ]] || die "the evidence could not be checked for secrets typed in this run, so it was not recorded."
+    [[ "$given" -eq 0 ]] || set -- "${clean[@]}"
+  fi
 
   strip_persona "$@"
   set -- "${STRIPPED_ARGS[@]}"

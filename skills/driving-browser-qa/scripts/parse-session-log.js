@@ -2,7 +2,8 @@
 /*
  * parse-session-log.js — read a Playwright MCP `--save-session` session.md and
  * emit the ordered calls as classified JSON `[{class, mutating, code}]`.
- * Dependency-free. VERIFIED against the REAL saved file (@playwright/mcp@0.0.79):
+ * Dependency-free. VERIFIED against the REAL saved file (@playwright/mcp@0.0.79;
+ * 0.0.88 still writes the same sections, read from its source):
  * each executed step is a section "### Tool call: <name>" whose "- Result"
  * fenced-json block carries the generated Playwright code in a `code` field
  * (e.g. {"code":"await page.locator('#add').click();", ...}) — NOT MCP tool
@@ -51,7 +52,8 @@ const MUTATION_RE = new RegExp([
 // --- the engine's OWN read-only payloads: a content-addressed allowance ------
 // observe.js (this directory) is the sanctioned read-only observe payload
 // (ADR-0006); crawl-safety.js and form-inventory.js are the census crawl's
-// read-only payloads (ADR-0030). None changes the app's persisted/server state
+// read-only payloads (ADR-0030); ux-detectors.js and
+// overlay-stack.js read the DOM and register window.__qaUxDetect / window.__overlayStack. None changes the app's persisted/server state
 // or the DOM the user acts on, but observe.js and crawl-safety.js DO write
 // engine-owned globals that are syntactically a global write:
 // `window.__qaObserveInstalled = true`, `window.__qaObserve = ...`, a
@@ -82,7 +84,9 @@ const EXCISED = '\u0000';
 const SHIPPED_PAYLOADS = [
   path.join(__dirname, 'observe.js'),
   path.join(__dirname, '..', '..', 'taking-surface-census', 'scripts', 'crawl-safety.js'),
-  path.join(__dirname, '..', '..', 'taking-surface-census', 'scripts', 'form-inventory.js')
+  path.join(__dirname, '..', '..', 'taking-surface-census', 'scripts', 'form-inventory.js'),
+  path.join(__dirname, '..', '..', 'detecting-visual-ux', 'scripts', 'ux-detectors.js'),
+  path.join(__dirname, '..', '..', 'detecting-interaction-ux', 'scripts', 'overlay-stack.js')
 ];
 const SHIPPED_NORMS = SHIPPED_PAYLOADS.map(function (p) {
   try {
@@ -188,6 +192,14 @@ function unquoteEvaluateArgs(code) {
     function (m, fn, sq, dq) { return '.' + fn + '(' + decodeJsString(sq !== undefined ? sq : dq); });
 }
 
+// The text typed into a password-like field is not evidence and must not be copied out of the log.
+const SECRET_FIELD = /pass(word|wd|code|phrase)|\bpwd\b|secret|token|\botp\b|\bpin\b|\bcv[vc]\b|credential|api[\s_-]?key|private[\s_-]?key|access[\s_-]?key|security code|one[\s-]time/i;
+function maskTyped(code) {
+  return String(code).replace(/\.(fill|type|pressSequentially)\(\s*(?:'(?:[^'\\]|\\[\s\S])*'|"(?:[^"\\]|\\[\s\S])*"|`(?:[^`\\]|\\[\s\S])*`)/g, function (m, fn, at, all) {
+    return SECRET_FIELD.test(all.slice(all.lastIndexOf('await ', at) + 1, at)) ? '.' + fn + "('<redacted>'" : m;
+  });
+}
+
 // Classify one Playwright code snippet into a behavior class + mutating flag.
 function classify(code) {
   const c = String(code || '');
@@ -211,8 +223,34 @@ function classify(code) {
   return { class: cls, mutating: mutating, code: c.slice(0, 200) };
 }
 
+// --- the agent-browser step log ---------------------------------------------
+// scripts/browser.sh session-log writes {"format":"agent-browser-steps","steps":[...]}: the ordered log
+// the agent-browser daemon keeps of every command it ran, with `ours` on the steps browser.sh caused
+// (matched by the daemon's own step number). A step that is not ours was made around the recorded
+// command; unless it only read the page it is reported as a mutating call no recorded step discloses.
+const AB_HUMAN = /^(click|dblclick|fill|type|press|select|hover|check|uncheck|drag|drop|upload|tap)\b/;
+const AB_READ = /^(snapshot|screenshot|url|title|getattribute|gettext|inputvalue|innertext|innerhtml|console|errors|tab_list|count|boundingbox|isvisible|isenabled|ischecked|wait\w*)\b/;
+function parseSteps(doc) {
+  return (Array.isArray(doc.steps) ? doc.steps : []).map(function (s) {
+    if (s.gap) return { class: 'evaluate', mutating: true, code: 'unrecorded: the step log has a gap (the browser session was lost here)' };
+    const cmd = String(s.command || '');
+    if (!s.ours) {
+      if (AB_READ.test(cmd)) return { class: 'other', mutating: false, code: cmd.slice(0, 200) };
+      return { class: 'evaluate', mutating: true, code: ('unrecorded: ' + cmd).slice(0, 200) };
+    }
+    if (typeof s.payload === 'string') return { class: 'evaluate', mutating: mutates(s.payload), code: ('await page.evaluate(' + s.payload + ')').slice(0, 200) };
+    if (AB_HUMAN.test(cmd) && s.ok !== false) return { class: 'human-path', mutating: true, code: cmd.slice(0, 200) };
+    return { class: 'other', mutating: false, code: cmd.slice(0, 200) };
+  });
+}
+
 function parse(md) {
   const text = String(md || '');
+  if (/^\s*\{/.test(text)) {
+    let doc = null;
+    try { doc = JSON.parse(text); } catch (e) { /* not a step log */ }
+    if (doc && doc.format === 'agent-browser-steps') return parseSteps(doc);
+  }
   const calls = [];
   const FENCE = String.fromCharCode(96,96,96); // three backticks (kept out of source literally)
   // REAL @playwright/mcp --save-session format: one "### Tool call: <name>"
@@ -230,7 +268,7 @@ function parse(md) {
     let code = '';
     try { const obj = JSON.parse(m[1]); code = typeof obj.code === 'string' ? obj.code : ''; }
     catch (e) { continue; }
-    if (code.trim()) calls.push(classify(code));
+    if (code.trim()) calls.push(classify(maskTyped(code)));
   }
   return calls;
 }

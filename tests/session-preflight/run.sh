@@ -144,6 +144,18 @@ check_contains "case 3: prints 'no session log'" "$OUT3" "no session log"
 check "case 3: no toolstream.jsonl was created" "$([[ ! -f "$TS_FILE3" ]] && echo yes)" "yes"
 
 # ===========================================================================
+# 1b. The Playwright MCP writes <output-dir>/session-<time>/session.md, one folder per session.
+# ===========================================================================
+WORK1B="$(mktemp -d)"; mkdir -p "$WORK1B/.qa/runs/r" "$WORK1B/.playwright-mcp/session-1" "$WORK1B/.playwright-mcp/session-2"
+sed 's/#add/#old/' "$WORK1/.playwright-mcp/session.md" > "$WORK1B/.playwright-mcp/session-1/session.md"
+cp "$WORK1/.playwright-mcp/session.md" "$WORK1B/.playwright-mcp/session-2/session.md"
+touch -t 202001010000 "$WORK1B/.playwright-mcp/session-1/session.md"
+OUT1B="$( cd "$WORK1B" && QA_BASE=".qa/runs" bash "$PREFLIGHT" r )"
+check_contains "case 1b: a session folder's log is found" "$OUT1B" "derived"
+check_contains "case 1b: the newest one is used" "$OUT1B" "session-2/session.md"
+rm -rf "$WORK1B"
+
+# ===========================================================================
 # 4. Bad run-id -> non-zero.
 # ===========================================================================
 WORK4="$(mktemp -d)"; trap 'rm -rf "$WORK1" "$WORK2" "$WORK3" "$WORK4"' EXIT
@@ -154,5 +166,9 @@ check "case 4: bad run-id ('bad/id') -> non-zero exit" "$([[ "$RC4" -ne 0 ]] && 
 check "case 4b: bad run-id ('../escape') -> non-zero exit" "$([[ "$RC4B" -ne 0 ]] && echo yes)" "yes"
 
 echo "---"
+# QA_BASE moves the runs folder, for the log lookup too
+WORKB="$(mktemp -d)"; mkdir -p "$WORKB/alt/runs/rb" "$WORKB/.playwright-mcp"; cp "$WORK1/.playwright-mcp/session.md" "$WORKB/.playwright-mcp/"
+check "QA_BASE is honoured" "$( cd "$WORKB" && QA_BASE=alt/runs bash "$ROOT/scripts/session-preflight.sh" rb | grep -c derived )" "1"; rm -rf "$WORKB"
+
 echo "session-preflight: PASS=$PASS FAIL=$FAIL"
 [[ "$FAIL" -eq 0 ]]

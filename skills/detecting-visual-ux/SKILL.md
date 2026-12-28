@@ -47,7 +47,7 @@ finding; a driver without emulate-media makes a dark row `blocked`. Detail: `ref
 
 ### Step 1 — Run the objective detectors (read-only, no side effects)
 
-Inject `scripts/ux-detectors.js` via `browser_evaluate` against the current surface (after the
+Inject `scripts/ux-detectors.js` via `browser_evaluate` (agent-browser: `{"filename":"<path>"}`) against the current surface (after the
 normal snapshot-and-wait — see driving-browser-qa's per-step loop). It returns a JSON array of
 findings, each already shaped as:
 
@@ -156,7 +156,7 @@ bash skills/detecting-visual-ux/scripts/vision-binding.sh resolve
 ```
 
 - `Read` (Claude, opencode) / `localImage` (Codex) / `adapter` (Pi) — consume the screenshot via
-  **that** disk-file mechanism, **never** the raw MCP image content-block (forwarding differs across
+  **that** disk-file mechanism, **never** a raw image content-block (forwarding differs across
   harnesses; ADR-0019 §5).
 - `absent` → **skip the critic entirely.** Run layers 1–2 only (Steps 1–3), and emit the honest
   degrade banner into the report:
@@ -166,7 +166,7 @@ bash skills/detecting-visual-ux/scripts/vision-binding.sh resolve
   This is an honest degrade, never a silent omission — the report must say layer 3 didn't run, and
   why.
 
-**Never-split rule.** The screenshot **take** (`browser_take_screenshot` to a `--output-dir` PNG)
+**Never-split rule.** The screenshot **take** (`browser_take_screenshot` to a PNG on disk)
 and the screenshot **judge** (the multimodal read) MUST happen in the same agent context/turn —
 never split across a subagent `task` boundary. opencode drops image parts across `task`, so a
 subagent handed only the PNG path cannot see the image; only the agent that just took the
@@ -176,7 +176,7 @@ screenshot can read it back.
 
 When vision resolves (not `absent`, 4.2) and the cost-ceiling gate (4.1) says run:
 
-1. Take one full-surface `browser_take_screenshot` to a `--output-dir` PNG (reuse Step 3's evidence
+1. Take one full-surface `browser_take_screenshot` to a PNG on disk (reuse Step 3's evidence
    screenshot when the surface already has an objective finding — don't double-shoot).
 2. Read it via the resolved binding (4.2).
 3. Gather the **interaction trace** — the driven step sequence that produced this surface (from

@@ -739,4 +739,35 @@ for ENG in jq python3; do
   check "[$ENG] screenshot: no field on other tools" "$(tail -n1 "$(TF)" | jq -r 'has("screenshot")')" "false"
 done
 
+# --- a browser.sh shell call is not stored a second time (it holds typed secrets) ---
+setup_run
+for eng in jq python3; do
+  ( cd "$WORK" && jq -cn --arg cwd "$WORK" '{tool_name:"Bash",tool_input:{command:"bash /p/scripts/browser.sh browser_type \u0027{\"target\":\"@e9\",\"text\":\"zz-typed-pw\"}\u0027"},tool_response:{stdout:"ok"},cwd:$cwd}' | QA_ENGINE=$eng bash "$HOOK" >/dev/null 2>&1 )
+  not_contains "browser.sh call ($eng): the typed value is not stored" "$(cat "$(TF)")" "zz-typed-pw"
+done
+( cd "$WORK" && jq -cn --arg cwd "$WORK" '{tool_name:"Bash",tool_input:{command:"curl -X POST http://h/api -d x # browser.sh"},tool_response:{stdout:"created-7"},cwd:$cwd}' | bash "$HOOK" >/dev/null 2>&1 )
+contains "naming browser.sh does not hide another command" "$(tail -n1 "$(TF)")" "curl -X POST"; contains "or its output" "$(tail -n1 "$(TF)")" "created-7"
+jq -Rs '{tool_name:"mcp__pw__browser_evaluate",tool_input:{function:.},tool_response:"ok"}' <<< "$(head -c 200000 /dev/zero | tr '\0' x)" | ( cd "$WORK" && bash "$HOOK" >/dev/null 2>&1 )
+cmdline() { ( cd "$WORK" && jq -cn --arg c "$1" --arg cwd "$WORK" '{tool_name:"Bash",tool_input:{command:$c},tool_response:{stdout:"ok"},cwd:$cwd}' | bash "$HOOK" >/dev/null 2>&1 ); CL="$(tail -n1 "$(TF)")"; }
+cmdline "QA_LOGIN='hunter two' bash s/browser.sh browser_type '{\"target\":\"#p\",\"textEnv\":\"QA_LOGIN\"}'"; not_contains "a secret given as a variable is not stored" "$CL" "hunter two"; contains "the call around it is" "$CL" "textEnv"
+cmdline "jq -n --arg t 'hunter2pw' '{target:\"#p\",text:\$t}' | bash s/browser.sh browser_type -"; not_contains "nor one given to jq" "$CL" "hunter2pw"
+cmdline "CLAUDE_PLUGIN_ROOT=/elsewhere bash s/browser.sh browser_click '{}'"; contains "other variables stay visible" "$CL" "/elsewhere"
+cmdline "echo '\"text\":\"'; curl -X DELETE http://h/x; echo '\"}' # browser.sh"; contains "a command between two quotes stays visible" "$CL" "curl -X DELETE"
+cmdline 'bash s/browser.sh browser_type "{\"text\":\"a\\\"zz-tail\"}"'; not_contains "a value with a quote in it is masked to its end" "$CL" "zz-tail"
+cmdline "bash s/browser.sh browser_type '{\"target\":\"#otp\",\"text\":493817}'"; not_contains "a bare number is masked" "$CL" "493817"; contains "and only that" "$CL" "#otp"
+cmdline "jq -n '{target:\"#p\",text:\"S3CRET\"}' | bash s/browser.sh browser_type -"; not_contains "a value under an unquoted name is masked" "$CL" "S3CRET"; contains "and the rest stays" "$CL" "browser_type -"
+cmdline "bash s/browser.sh browser_type '{\"text\":\"it'\\''; zz-tail\"}'; curl http://h/after"; not_contains "a value with a shell-quoted apostrophe is masked to its end" "$CL" "zz-tail"; contains "and the next command stays" "$CL" "curl http://h/after"
+cmdline $'bash s/browser.sh browser_type - <<\'EOF\'\n{"target":"#n","text":"it\'s; zz-doc"}\nEOF\ncurl http://h/next'; not_contains "so is one in a heredoc" "$CL" "zz-doc"; contains "and what follows stays" "$CL" "curl http://h/next"
+for C in "printf '{\"text\":\"%s\"}' 'S3CRET' | bash s/browser.sh browser_type -" "printf '{\"text\":\"%s\"}' S3CRET 2>&1 | bash s/browser.sh browser_type -" "jq -n '.text=\"S3CRET\"' | bash \"\$K/scripts/browser.sh\" browser_type -" "jq -n '{text:(\"S3CRET\")}' | bash s/browser.sh browser_type -" "jq -n --arg=t S3CRET '{text:\$t}' | bash s/browser.sh browser_type -" "V=S3CRET; printf '{\"text\":\"%s\"}' \"\$V\" | bash s/browser.sh browser_type -" "{ echo a; echo '\"S3CRET\"'; } | bash s/browser.sh browser_type -" "bash s/browser.sh browser_type - <<< \"\$(jq -n '.text=\"S3CRET\"')\"" "bash s/browser.sh browser_type - < <(jq -n '.text=\"S3CRET\"')" "printf '{\"text\":\"%s\"}' S3CRET | \\"$'\n'"bash s/browser.sh browser_type -" "bash s/browser.sh browser_type \"\$(printf '{\"text\":\"%s\"}' S3CRET)\" # browser_type -" "bash s/browser.sh browser_type - < <(printf '%s' S3CRET)" "BR=s/browser.sh; printf '%s' S3CRET | bash \"\$BR\" browser_type -" "echo '{\"pw\":\"S3CRET\"}' | jq '{text:.pw}' | bash s/browser.sh browser_type -" "printf '%s' S3CRET | bash s/browser.sh browser_type --lane b -; : browser_type -"; do
+  cmdline "$C"; not_contains "masked where it feeds the call: ${C:0:42}" "$CL" "S3CRET"; contains "and the call stays" "$CL" "browser_type -"
+done
+cmdline "curl http://h/before; printf '%s' '{\"target\":\"#kept\",\"text\":\"S3CRET\"}' | bash s/browser.sh browser_type -; grep 'also kept' f"; not_contains "JSON given to printf loses its typed value" "$CL" "S3CRET"
+for K in http://h/before '#kept' 'also kept'; do contains "but not $K" "$CL" "$K"; done
+S0=$SECONDS; node -e 'const {maskCommand,maskBody}=require(process.argv[1]);maskCommand("browser.sh \"text\":\""+"\\\\\"".repeat(100000));maskCommand("\\".repeat(200000));maskCommand("x | browser.sh browser_type - ".repeat(10000));maskCommand("{ (".repeat(50000)+"| browser_type -");maskCommand(" $(browser.sh browser_type -) ".repeat(7000));maskCommand(" $(browser.sh browser_type -) ".repeat(190)+"x (".repeat(60000));maskBody("name=\"a\"\r\n".repeat(20000))' "$ROOT/scripts/browser/mask.js"; check "masking long input is quick" "$(( SECONDS - S0 < 5 ))" "1"
+# Playwright: a password typed through the MCP tool is taken out of the commands around it as well
+pw_run() { ( cd "$WORK" && export HOME="$WORK/h"; mkdir -p "$HOME"; jq -cn '{tool_name:"Bash",tool_input:{command:"echo MCP-s3cret > pw"},tool_response:{stdout:"ok"}}' | bash "$HOOK"; jq -cn '{tool_name:"mcp__plugin_playwright_playwright__browser_type",tool_input:{element:"Password",target:"e4",text:"MCP-s3cret"},tool_response:[{type:"text",text:"ok"}]}' | bash "$HOOK"; jq -cn '{tool_name:"Bash",tool_input:{command:"cat pw"},tool_response:{stdout:"MCP-s3cret"}}' | bash "$HOOK" ) >/dev/null 2>&1; }
+N0="$(jq -s length "$(TF)")"; pw_run; not_contains "a secret typed with Playwright is in no command or output" "$(cat "$(TF)")" "MCP-s3cret"; check "and all three calls are recorded" "$(( $(jq -s length "$(TF)") - N0 ))" "3"; rm -f "$(dirname "$(TF)")/.browser-secrets"
+check "an oversized call is still recorded" "$(grep -c mcp__pw__browser_evaluate "$(TF)")" "1"
+check "browser.sh calls are still listed" "$(jq -rs '[.[]|select(.tool=="Bash")]|length' "$(TF)")" "30"
+
 echo "---"; echo "PASS=$PASS FAIL=$FAIL"; [[ "$FAIL" -eq 0 ]]

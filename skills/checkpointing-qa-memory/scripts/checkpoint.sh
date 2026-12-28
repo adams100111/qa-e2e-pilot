@@ -285,9 +285,7 @@ detect_capture_channel() {
     echo "driver-log"
     return 0
   fi
-  local session_log
-  session_log="$(resolve_session_log_mirror)"
-  if [[ -n "$session_log" ]] && session_log_yields_events "$session_log"; then
+  if session_log_yields_events "$run_id"; then
     echo "driver-log"
     return 0
   fi
@@ -329,81 +327,15 @@ driver_network_log_resolvable() {
   return 1
 }
 
-# resolve_session_log_mirror -> stdout the resolved --save-session log, or
-# nothing. Follows scripts/session-preflight.sh's resolve_session_log
-# (QA_SESSION_LOG when it names the log — an explicit setting never falls
-# back — else any *.md under .playwright-mcp/, the --output-dir every harness
-# profile uses for --save-session), with ONE DELIBERATE DIVERGENCE:
-#
-#   `-s` (a WRITTEN LINE), not `-f` (mere existence).
-#
-# That operator IS the Wave-2 Critical. Spec §3 I1a and §5.6 are explicit:
-# "Capture is proven live, not merely configured … a written line is
-# evidence", and "the probe asserts that the capture path is actually
-# PRODUCING lines". An empty session.md produces nothing, so it is not a
-# channel — even though session-preflight.sh will happily "resolve" it and
-# then derive zero events. The realistic trigger is not synthetic: on a host
-# with no node, session-preflight.sh:131 exits 0 as an honest degrade, so an
-# empty (or unconvertible) log sits there converting to nothing forever.
-#
-# The `-s` is necessary but NOT sufficient — a NON-empty log that converts to
-# zero events is equally not capture — which is why every caller pairs this
-# with session_log_yields_events below. HONEST NOTE ON ITS CURRENT WEIGHT:
-# with that conversion gate in place the `-s` is a cheap early-out and a
-# second line of defence, not the sole load-bearing guard — reverting it to
-# `-f` on its own changes no observable behaviour, because an empty log
-# converts to zero events anyway (measured: tests/checkpoint is byte-identical
-# either way). It is kept because it states the invariant at the point of the
-# test, and because it holds the line if the conversion gate is ever loosened.
-# `-f &&` is paired with it deliberately: `-s` alone is TRUE for a non-empty
-# DIRECTORY, and a directory is not a session log.
-resolve_session_log_mirror() {
-  local candidate
-  if [[ -n "${QA_SESSION_LOG:-}" ]]; then
-    if [[ -f "$QA_SESSION_LOG" && -s "$QA_SESSION_LOG" ]]; then
-      echo "$QA_SESSION_LOG"
-    fi
-    return 0
-  fi
-  for candidate in .playwright-mcp/*.md; do
-    if [[ -f "$candidate" && -s "$candidate" ]]; then
-      echo "$candidate"
-      return 0
-    fi
-  done
-  return 0
-}
-
-# session_log_yields_events <session-log> -> 0 when session-to-toolstream.js
-# converts that log into AT LEAST ONE toolstream event — i.e. when
-# session-preflight.sh would derive a real toolstream from it, rather than
-# printing "no session log / 0 events" and exiting 0.
-#
-# Runs the CONVERTER only, never session-preflight.sh itself: the preflight
-# WRITES .qa/runs/<run-id>/toolstream.jsonl, and a toolstream written from
-# inside this probe would silently flip the channel on the next upsert. This
-# probe is read-only. Counts non-blank stdout lines — exactly the lines
-# session-preflight.sh would feed to `toolstream.sh append`.
-#
-# No node (or a converter that fails) -> no derivable toolstream -> not a
-# driver-log channel. That is the honest answer, not an error: a harness that
-# cannot convert its session log has no independent capture.
+# session_log_yields_events <run-id> -> 0 when a --save-session log holds at least one call made during
+# this run. scripts/session-log.js decides, as it does for session-preflight.sh, so the canary never
+# counts a log that would not be converted, nor calls that belong to another run.
 session_log_yields_events() {
-  local session_log="$1"
   command -v node >/dev/null 2>&1 || return 1
-  local converter="${BASH_SOURCE[0]%/*}"
-  [[ "$converter" == "${BASH_SOURCE[0]}" ]] && converter="."
-  converter="${converter}/../../driving-browser-qa/scripts/session-to-toolstream.js"
-  [[ -f "$converter" ]] || return 1
-  local events line
-  events="$(node "$converter" "$session_log" 2>/dev/null)" || return 1
-  [[ -n "$events" ]] || return 1
-  while IFS= read -r line; do
-    if [[ -n "$line" ]]; then
-      return 0
-    fi
-  done <<< "$events"
-  return 1
+  local here="${BASH_SOURCE[0]%/*}" events
+  [[ "$here" == "${BASH_SOURCE[0]}" ]] && here="."
+  events="$(QA_BASE="$QA_BASE" node "${here}/../../../scripts/session-log.js" "$1" --events 2>/dev/null)" || return 1
+  [[ -n "$events" ]]
 }
 
 build_capture_probed_event() {
@@ -1431,6 +1363,49 @@ dp_check_text() {
   )
 }
 
+# trace_policy_rules <trace-file> <typed-text> — the dataPolicy rules that the typed values broke when the
+# trace was recorded, one per line. record-evidence.sh stores them, because a value that is a typed secret
+# is masked in the trace and cannot be checked any more. "unchecked" when a masked value has no such result.
+trace_policy_rules() {
+  local file="$1" text="$2" stored="" masked='\*[*#~^=+!:]{3,}'
+  if has_jq; then
+    stored="$(jq -r 'if (.dataPolicy | type) == "array" then "stored", (.dataPolicy[] | strings) else empty end' "$file" 2>/dev/null)"
+  else
+    stored="$(python3 -c '
+import json, sys
+v = json.load(open(sys.argv[1], encoding="utf-8")).get("dataPolicy")
+if isinstance(v, list): print("\n".join(["stored"] + [x for x in v if isinstance(x, str)]))
+' "$file" 2>/dev/null)"
+  fi
+  if [[ "$stored" == stored* ]]; then
+    stored="${stored#stored}"; printf '%s' "${stored#$'\n'}"
+  elif [[ "$text" =~ $masked ]]; then
+    echo unchecked
+  fi
+}
+
+# cmd_policy_rules <run-id> <trace-json-file> — for record-evidence.sh: prints a JSON list of the
+# dataPolicy rules that the typed values of a not yet masked trace break, or nothing when the run does
+# not enforce a policy. Values are never printed.
+cmd_policy_rules() {
+  local run_id="$1" trace="$2" dp_dir="${BASH_SOURCE[0]%/*}" text out rc
+  [[ "$(effective_config_get "$run_id" gates.dataPolicy)" == "enforce" ]] || return 0
+  [[ "$dp_dir" == "${BASH_SOURCE[0]}" ]] && dp_dir="."
+  [[ -f "${dp_dir}/../../../scripts/data-policy.sh" ]] || return 0
+  text="$(typed_values_text "$trace")"
+  [[ -n "$text" ]] || { echo '[]'; return 0; }
+  # A mask in the steps says nothing about the value behind it.
+  if [[ -f "$(run_dir "$run_id")/.browser-secrets" ]] \
+    && [[ "$(printf '%s' "$text" | node "${dp_dir}/../../../scripts/browser/secrets.js" masked "$(run_dir "$run_id")")" != "no" ]]; then
+    echo '["unchecked"]'; return 0
+  fi
+  rc=0
+  out="$(DP_SH_PATH="${dp_dir}/../../../scripts/data-policy.sh" dp_check_text "$(run_dir "$run_id")/effective-config.json" "$text")" || rc=$?
+  [[ "$rc" -eq 0 || "$rc" -eq 1 ]] || { echo '["unchecked"]'; return 0; }
+  if has_jq; then jq -c '[.violations[]?.rule] | unique' <<< "$out"
+  else python3 -c 'import json,sys; print(json.dumps(sorted({v.get("rule") for v in json.loads(sys.argv[1]).get("violations", [])})))' "$out"; fi
+}
+
 # gate_data_policy <run-id> <crit-id> <persona> <row-json> — DATA POLICY GATE
 # (D4). Only when the effective config sets gates.dataPolicy == "enforce": on
 # a pass of a mutating row, the typed values in its action-trace.json must
@@ -1466,12 +1441,13 @@ gate_data_policy() {
   text="$(typed_values_text "$trace")"
   [[ -z "$text" ]] && return 0
 
-  local out rc
+  local out rc earlier
+  earlier="$(trace_policy_rules "$trace" "$text")"
   out="$(DP_SH_PATH="$dp_sh" dp_check_text "$(run_dir "$run_id")/effective-config.json" "$text")"
   rc=$?
-  [[ "$rc" -eq 0 ]] && return 0
-  if [[ "$rc" -ne 1 ]]; then
-    echo "DATA POLICY GATE: ${crit_id} typed data could not be checked against dataPolicy (data-policy.sh exit ${rc}; check effective-config.json)" >&2
+  [[ "$rc" -eq 0 && -z "$earlier" ]] && return 0
+  if [[ "$rc" -gt 1 || "$earlier" == *unchecked* ]]; then
+    echo "DATA POLICY GATE: ${crit_id} typed data could not be checked against dataPolicy (data-policy.sh exit ${rc}; check effective-config.json; if a typed value in the action trace is masked, record the trace again with the real value, which is then checked and masked)" >&2
     return 1
   fi
 
@@ -1490,6 +1466,11 @@ for v in json.loads(sys.argv[1]).get("violations", []):
   facts="$(row_oracle_facts "$checklist_row")"
   kind=""
   [[ "$facts" == ok* ]] && IFS=$'\x1f' read -r tag kind source <<< "$facts"
+
+  local rule
+  while IFS= read -r rule; do # broken by a value that is masked now
+    [[ -z "$rule" || $'\n'"$pairs" == *$'\n'"${rule}="* ]] || pairs+="${pairs:+$'\n'}${rule}=(masked)"
+  done <<< "$earlier"
 
   local -a shown=()
   local line
@@ -1701,7 +1682,7 @@ cmd_upsert() {
   if [[ ! -s "$journal_path" ]]; then
     local run_started_event
     run_started_event="$(build_run_started_event "$run_id")"
-    QA_ENGINE="$eng" PATH="$ext_path" "$BASH" "$journal_sh" append "$run_id" "$run_started_event" \
+    QA_JOURNAL_STARTED_LATE=1 QA_ENGINE="$eng" PATH="$ext_path" "$BASH" "$journal_sh" append "$run_id" "$run_started_event" \
       || die "Failed to append the run_started event to the journal for run '${run_id}'."
     write_latest "$run_id"
   fi
@@ -1755,6 +1736,10 @@ main() {
     --list)
       [[ $# -lt 2 ]] && die "--list requires <run-id>"
       cmd_list "$2"
+      ;;
+    --policy-rules)
+      [[ $# -lt 3 ]] && die "--policy-rules requires <run-id> <trace-json-file>"
+      cmd_policy_rules "$2" "$3"
       ;;
     -*)
       die "Unknown flag: $1"

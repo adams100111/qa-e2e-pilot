@@ -1,6 +1,28 @@
 # Extending qa-e2e-pilot: new browser drivers & memory backends
 
-Two extension points are designed in from the start so the plugin can adopt new tooling without rewrites. Both are **optional** — the defaults (managed Playwright + plain-file run state) need none of this.
+Two extension points are designed in from the start so the plugin can adopt new tooling without rewrites. Both are **optional** — the defaults (agent-browser with Playwright beside it + plain-file run state) need none of this.
+
+---
+
+## The two built-in drivers
+
+`browser.driver` in `.qa/config.json` chooses between them ([ADR-0038](./adr/0038-browser-driver-layer.md)):
+
+| Value | Meaning |
+|---|---|
+| `both` (default) | agent-browser for everything it can do; Playwright only for dropping external files or data |
+| `agent-browser` | agent-browser only; a criterion that needs an external drop is `blocked` |
+| `playwright` | the Playwright MCP tools |
+
+`browser.autoInstall` (default `true`) lets pre-flight install what is missing.
+`browser.agentBrowserPath` names a specific agent-browser. `browser.playwrightServer: "own"` says that
+you start the Playwright MCP server yourself (default `auto`): nothing is installed for it. Both drivers are used under the same
+capability names. The code is in `scripts/browser.sh` and `scripts/browser/`.
+
+**Adding a driver behind the same command.** A command-line driver belongs in `scripts/browser/`, not
+in the skills. Give each capability a function in `capabilities.js` with the existing argument names,
+add the value to `config.js` and its install to `install.js`, and keep the gate and record calls in
+`cli.js`. Then add its column to the capability table and its cases to `tests/browser-driver`.
 
 ---
 
@@ -28,8 +50,17 @@ Install/configure the MCP server so its tools are reachable (e.g. `stagehand:*` 
 
 - `id` — the label shown in pre-flight output.
 - `server` — the MCP server providing the browser tools for this driver.
-- `preset` — `managed | windows+wsl | windows | wsl | linux | mac` (resolves a CDP endpoint for attached browsers; `managed` for a built-in one).
-- `cdpEndpoint` — optional explicit override of the preset-resolved endpoint.
+- `preset` — `managed | windows+wsl | windows | wsl | linux | mac` (resolves a CDP endpoint for attached browsers; `managed` for a browser the driver starts).
+- `cdpEndpoint` — optional explicit override of the preset-resolved endpoint. It must be an
+  `http://`, `https://`, `ws://` or `wss://` URL, or a bare `host:port` (read as `http://`); anything else stops
+  pre-flight. Percent-encode special characters in a password. Pre-flight prints only its scheme, host and port.
+
+`browser.driver` wins over this list. To drive with an MCP server of your own, set it to `playwright`,
+which means "call the MCP tools directly". When the first entry's `server` is not `playwright`,
+`playwright-qa` or the official plugin, pre-flight treats the server as your own: it installs nothing
+and does not stop for it. `browser.playwrightServer: "own"` says the same without a `drivers[]` entry.
+On Claude Code the hooks gate and record only the official plugin's tools, so calls through your own
+server are not independent evidence.
 
 ### 3. Grant the agent the new server's tools
 

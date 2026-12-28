@@ -48,12 +48,12 @@ check "criteria count 2 after adding C2" "$(get "$CKPT_FILE" '.criteria | length
 
 # --- Case 3: --resume prints last criterion (C2) with the fields the code emits
 RESUME_OUT="$(cd "$WORK" && bash "$SCRIPT" --resume "$RUN_ID")"
-check "resume: criterion_id C2"   "$(echo "$RESUME_OUT" | grep -qE 'criterion_id:[[:space:]]+C2' && echo yes)" "yes"
-check "resume: verdict blocked"   "$(echo "$RESUME_OUT" | grep -qE 'verdict:[[:space:]]+blocked' && echo yes)" "yes"
-check "resume: confidence low"    "$(echo "$RESUME_OUT" | grep -qE 'confidence:[[:space:]]+low' && echo yes)" "yes"
-check "resume: phase verify"      "$(echo "$RESUME_OUT" | grep -qE 'phase:[[:space:]]+verify' && echo yes)" "yes"
-check "resume: checkpointed_at present" "$(echo "$RESUME_OUT" | grep -qE 'checkpointed:[[:space:]]+[0-9]{4}-' && echo yes)" "yes"
-check "resume: skip-to line"      "$(echo "$RESUME_OUT" | grep -qF 'Skip all criteria up to and including: C2' && echo yes)" "yes"
+check "resume: criterion_id C2"   "$(grep -qE 'criterion_id:[[:space:]]+C2' <<< "$RESUME_OUT" && echo yes)" "yes"
+check "resume: verdict blocked"   "$(grep -qE 'verdict:[[:space:]]+blocked' <<< "$RESUME_OUT" && echo yes)" "yes"
+check "resume: confidence low"    "$(grep -qE 'confidence:[[:space:]]+low' <<< "$RESUME_OUT" && echo yes)" "yes"
+check "resume: phase verify"      "$(grep -qE 'phase:[[:space:]]+verify' <<< "$RESUME_OUT" && echo yes)" "yes"
+check "resume: checkpointed_at present" "$(grep -qE 'checkpointed:[[:space:]]+[0-9]{4}-' <<< "$RESUME_OUT" && echo yes)" "yes"
+check "resume: skip-to line"      "$(grep -qF 'Skip all criteria up to and including: C2' <<< "$RESUME_OUT" && echo yes)" "yes"
 
 # --resume with no checkpoint file at all exits non-zero
 (cd "$WORK" && bash "$SCRIPT" --resume "no-such-run" >/dev/null 2>&1)
@@ -118,7 +118,7 @@ if command -v jq >/dev/null 2>&1 && command -v python3 >/dev/null 2>&1; then
 
   PY_RESUME_OUT="$(cd "$WORK" && PATH="$FAKEBIN" "$BASH_BIN" "$SCRIPT" --resume "$PY_RUN_ID" 2>&1)"
   check "py-fallback: resume shows C1" \
-    "$(echo "$PY_RESUME_OUT" | grep -qE 'criterion_id:[[:space:]]*C1' && echo yes)" "yes"
+    "$(grep -qE 'criterion_id:[[:space:]]*C1' <<< "$PY_RESUME_OUT" && echo yes)" "yes"
 
   PY_LIST_OUT="$(cd "$WORK" && PATH="$FAKEBIN" "$BASH_BIN" "$SCRIPT" --list "$PY_RUN_ID" 2>&1)"
   check "py-fallback: list shows C1" \
@@ -294,7 +294,7 @@ check "record-evidence missing --read-back exits nonzero" "$([[ "$RC_MISSING_FLA
 # --- Case 13: secret values are never echoed to stdout or stderr -------------
 SECRET_VALUE="sk_live_super_secret_token_zzz"
 RE_SECRET_OUT="$(cd "$WORK" && bash "$RECORD_SCRIPT" "$RE_RUN_ID" C-secret computed --oracle "$SECRET_VALUE" --observed "$SECRET_VALUE" --match true 2>&1)"
-check "record-evidence never echoes secret values" "$(echo "$RE_SECRET_OUT" | grep -qF "$SECRET_VALUE" && echo LEAKED || echo safe)" "safe"
+check "record-evidence never echoes secret values" "$(grep -qF "$SECRET_VALUE" <<< "$RE_SECRET_OUT" && echo LEAKED || echo safe)" "safe"
 check "record-evidence secret value still written to disk" \
   "$(get "$RE_C1_DIR/../C-secret/recompute.json" '.oracle')" "$SECRET_VALUE"
 
@@ -306,9 +306,9 @@ GATE_NOEV_ERR="$(cd "$WORK" && bash "$SCRIPT" "$GATE_RUN_ID" G1 pass --kinds bak
 RC_GATE_NOEV=$?
 check "gate: no-evidence pass exits nonzero" "$([[ "$RC_GATE_NOEV" -ne 0 ]] && echo yes)" "yes"
 check "gate: no-evidence stderr names bake-read-back.json" \
-  "$(echo "$GATE_NOEV_ERR" | grep -qF 'bake-read-back.json' && echo yes)" "yes"
+  "$(grep -qF 'bake-read-back.json' <<< "$GATE_NOEV_ERR" && echo yes)" "yes"
 check "gate: no-evidence stderr has blocked reminder" \
-  "$(echo "$GATE_NOEV_ERR" | grep -qF 'record `blocked`' && echo yes)" "yes"
+  "$(grep -qF 'record `blocked`' <<< "$GATE_NOEV_ERR" && echo yes)" "yes"
 check "gate: no-evidence record not written" \
   "$([[ ! -f "$GATE_CKPT_FILE" ]] && echo yes || echo "$(get "$GATE_CKPT_FILE" '.criteria | length')")" "yes"
 
@@ -321,7 +321,7 @@ GATE_EMPTY_ERR="$(cd "$WORK" && bash "$SCRIPT" "$GATE_RUN_ID" G1 pass --kinds ba
 RC_GATE_EMPTY=$?
 check "gate: empty bake file exits nonzero" "$([[ "$RC_GATE_EMPTY" -ne 0 ]] && echo yes)" "yes"
 check "gate: empty bake file stderr names bake-read-back.json" \
-  "$(echo "$GATE_EMPTY_ERR" | grep -qF 'bake-read-back.json' && echo yes)" "yes"
+  "$(grep -qF 'bake-read-back.json' <<< "$GATE_EMPTY_ERR" && echo yes)" "yes"
 check "gate: empty bake file record not written" \
   "$([[ ! -f "$GATE_CKPT_FILE" ]] && echo yes)" "yes"
 
@@ -332,7 +332,7 @@ GATE_MISSKEY_ERR="$(cd "$WORK" && bash "$SCRIPT" "$GATE_RUN_ID" G1 pass --kinds 
 RC_GATE_MISSKEY=$?
 check "gate: missing-key bake file exits nonzero" "$([[ "$RC_GATE_MISSKEY" -ne 0 ]] && echo yes)" "yes"
 check "gate: missing-key stderr names bake-read-back.json" \
-  "$(echo "$GATE_MISSKEY_ERR" | grep -qF 'bake-read-back.json' && echo yes)" "yes"
+  "$(grep -qF 'bake-read-back.json' <<< "$GATE_MISSKEY_ERR" && echo yes)" "yes"
 check "gate: missing-key record not written" \
   "$([[ ! -f "$GATE_CKPT_FILE" ]] && echo yes)" "yes"
 
@@ -368,7 +368,7 @@ RC_GATE3=$?
 check "gate: pass with no --kinds accepted" "$RC_GATE3" "0"
 check "gate: pass with no --kinds record written" "$([[ -f "$GATE3_CKPT_FILE" ]] && echo yes)" "yes"
 check "gate: pass with no --kinds un-gated stderr note" \
-  "$(echo "$GATE3_ERR" | grep -qi 'un-gated\|ungated\|no evidence required\|no --kinds' && echo yes)" "yes"
+  "$(grep -qi 'un-gated\|ungated\|no evidence required\|no --kinds' <<< "$GATE3_ERR" && echo yes)" "yes"
 check "gate: pass with no --kinds stored kinds is empty" \
   "$(get "$GATE3_CKPT_FILE" '.criteria[0].kinds')" "[]"
 
@@ -382,7 +382,7 @@ GATE4_PARTIAL_ERR="$(cd "$WORK" && bash "$SCRIPT" "$GATE4_RUN_ID" G4 pass --kind
 RC_GATE4_PARTIAL=$?
 check "gate: multi-kind partial evidence rejected" "$([[ "$RC_GATE4_PARTIAL" -ne 0 ]] && echo yes)" "yes"
 check "gate: multi-kind partial stderr names recompute.json" \
-  "$(echo "$GATE4_PARTIAL_ERR" | grep -qF 'recompute.json' && echo yes)" "yes"
+  "$(grep -qF 'recompute.json' <<< "$GATE4_PARTIAL_ERR" && echo yes)" "yes"
 check "gate: multi-kind partial record not written" \
   "$([[ ! -f "$GATE4_CKPT_FILE" ]] && echo yes)" "yes"
 
@@ -412,7 +412,7 @@ if command -v jq >/dev/null 2>&1 && command -v python3 >/dev/null 2>&1; then
   RC_PYGATE_REJ=$?
   check "py-fallback gate: no-evidence pass exits nonzero" "$([[ "$RC_PYGATE_REJ" -ne 0 ]] && echo yes)" "yes"
   check "py-fallback gate: no-evidence stderr names bake-read-back.json" \
-    "$(echo "$PYGATE_REJ_ERR" | grep -qF 'bake-read-back.json' && echo yes)" "yes"
+    "$(grep -qF 'bake-read-back.json' <<< "$PYGATE_REJ_ERR" && echo yes)" "yes"
   check "py-fallback gate: no-evidence record not written" \
     "$([[ ! -f "$PYGATE_CKPT_FILE" ]] && echo yes)" "yes"
 
@@ -431,7 +431,7 @@ if command -v jq >/dev/null 2>&1 && command -v python3 >/dev/null 2>&1; then
   RC_PYGATE_PROBE_REJ=$?
   check "py-fallback gate: probe no-evidence pass exits nonzero" "$([[ "$RC_PYGATE_PROBE_REJ" -ne 0 ]] && echo yes)" "yes"
   check "py-fallback gate: probe no-evidence stderr names network-response.json" \
-    "$(echo "$PYGATE_PROBE_REJ_ERR" | grep -qF 'network-response.json' && echo yes)" "yes"
+    "$(grep -qF 'network-response.json' <<< "$PYGATE_PROBE_REJ_ERR" && echo yes)" "yes"
   check "py-fallback gate: probe no-evidence record not written" \
     "$([[ ! -f "$PYGATE_PROBE_CKPT_FILE" ]] && echo yes)" "yes"
 
@@ -457,7 +457,7 @@ GATE5_NOEV_ERR="$(cd "$WORK" && bash "$SCRIPT" "$GATE5_RUN_ID" G5 pass --kinds p
 RC_GATE5_NOEV=$?
 check "gate: probe no-evidence pass exits nonzero" "$([[ "$RC_GATE5_NOEV" -ne 0 ]] && echo yes)" "yes"
 check "gate: probe no-evidence stderr names network-response.json" \
-  "$(echo "$GATE5_NOEV_ERR" | grep -qF 'network-response.json' && echo yes)" "yes"
+  "$(grep -qF 'network-response.json' <<< "$GATE5_NOEV_ERR" && echo yes)" "yes"
 check "gate: probe no-evidence record not written" \
   "$([[ ! -f "$GATE5_CKPT_FILE" ]] && echo yes)" "yes"
 
@@ -486,7 +486,7 @@ GATE6_ERR="$(cd "$WORK" && bash "$SCRIPT" "$GATE6_RUN_ID" G6 pass --kinds bogus 
 RC_GATE6=$?
 check "gate: invalid kind exits nonzero" "$([[ "$RC_GATE6" -ne 0 ]] && echo yes)" "yes"
 check "gate: invalid kind stderr says unknown kind" \
-  "$(echo "$GATE6_ERR" | grep -qF "unknown kind 'bogus'" && echo yes)" "yes"
+  "$(grep -qF "unknown kind 'bogus'" <<< "$GATE6_ERR" && echo yes)" "yes"
 check "gate: invalid kind record not written" \
   "$([[ ! -f "$GATE6_CKPT_FILE" ]] && echo yes)" "yes"
 check "gate: invalid kind emits exactly one gate/diagnostic line" \
@@ -496,9 +496,9 @@ check "gate: invalid kind emits exactly one gate/diagnostic line" \
 # GATE_RUN_ID/G1 (Case 17) is a `pass` with --kinds bake backed by valid evidence.
 RESUME_GATED_OUT="$(cd "$WORK" && bash "$SCRIPT" --resume "$GATE_RUN_ID")"
 check "resume: gated pass shows kinds bake" \
-  "$(echo "$RESUME_GATED_OUT" | grep -qE 'kinds:[[:space:]]+bake' && echo yes)" "yes"
+  "$(grep -qE 'kinds:[[:space:]]+bake' <<< "$RESUME_GATED_OUT" && echo yes)" "yes"
 check "resume: gated pass shows evidence complete" \
-  "$(echo "$RESUME_GATED_OUT" | grep -qE 'evidence:[[:space:]]+complete' && echo yes)" "yes"
+  "$(grep -qE 'evidence:[[:space:]]+complete' <<< "$RESUME_GATED_OUT" && echo yes)" "yes"
 
 # --- Case 26: --list surfaces kinds + evidence columns for a gated pass -----
 LIST_GATED_OUT="$(cd "$WORK" && bash "$SCRIPT" --list "$GATE_RUN_ID")"
@@ -511,9 +511,9 @@ check "list: gated pass row kinds+evidence" \
 # evidence status must read n/a (the gate never ran/enforced it).
 RESUME_BLOCKED_OUT="$(cd "$WORK" && bash "$SCRIPT" --resume "$GATE2_RUN_ID")"
 check "resume: blocked shows evidence n/a" \
-  "$(echo "$RESUME_BLOCKED_OUT" | grep -qE 'evidence:[[:space:]]+n/a' && echo yes)" "yes"
+  "$(grep -qE 'evidence:[[:space:]]+n/a' <<< "$RESUME_BLOCKED_OUT" && echo yes)" "yes"
 check "resume: blocked still shows its kinds" \
-  "$(echo "$RESUME_BLOCKED_OUT" | grep -qE 'kinds:[[:space:]]+bake' && echo yes)" "yes"
+  "$(grep -qE 'kinds:[[:space:]]+bake' <<< "$RESUME_BLOCKED_OUT" && echo yes)" "yes"
 
 LIST_BLOCKED_OUT="$(cd "$WORK" && bash "$SCRIPT" --list "$GATE2_RUN_ID")"
 check "list: blocked row shows evidence n/a" \
@@ -523,9 +523,9 @@ check "list: blocked row shows evidence n/a" \
 # GATE3_RUN_ID/G3 (Case 19) is a `pass` recorded with no --kinds at all.
 RESUME_UNGATED_OUT="$(cd "$WORK" && bash "$SCRIPT" --resume "$GATE3_RUN_ID")"
 check "resume: ungated pass shows kinds -" \
-  "$(echo "$RESUME_UNGATED_OUT" | grep -qE 'kinds:[[:space:]]+-' && echo yes)" "yes"
+  "$(grep -qE 'kinds:[[:space:]]+-' <<< "$RESUME_UNGATED_OUT" && echo yes)" "yes"
 check "resume: ungated pass shows evidence ungated" \
-  "$(echo "$RESUME_UNGATED_OUT" | grep -qE 'evidence:[[:space:]]+ungated' && echo yes)" "yes"
+  "$(grep -qE 'evidence:[[:space:]]+ungated' <<< "$RESUME_UNGATED_OUT" && echo yes)" "yes"
 
 LIST_UNGATED_OUT="$(cd "$WORK" && bash "$SCRIPT" --list "$GATE3_RUN_ID")"
 check "list: ungated pass row kinds+evidence" \
@@ -544,9 +544,9 @@ if command -v jq >/dev/null 2>&1 && command -v python3 >/dev/null 2>&1; then
   # complete: PYGATE_RUN_ID/PG1 (Case 21) is a gated pass w/ valid bake evidence
   PY_RESUME_COMPLETE="$(cd "$WORK" && PATH="$FAKEBIN" "$BASH_BIN" "$SCRIPT" --resume "$PYGATE_RUN_ID" 2>&1)"
   check "py-fallback resume: gated pass shows kinds bake" \
-    "$(echo "$PY_RESUME_COMPLETE" | grep -qE 'kinds:[[:space:]]*bake' && echo yes)" "yes"
+    "$(grep -qE 'kinds:[[:space:]]*bake' <<< "$PY_RESUME_COMPLETE" && echo yes)" "yes"
   check "py-fallback resume: gated pass shows evidence complete" \
-    "$(echo "$PY_RESUME_COMPLETE" | grep -qE 'evidence:[[:space:]]*complete' && echo yes)" "yes"
+    "$(grep -qE 'evidence:[[:space:]]*complete' <<< "$PY_RESUME_COMPLETE" && echo yes)" "yes"
 
   PY_LIST_COMPLETE="$(cd "$WORK" && PATH="$FAKEBIN" "$BASH_BIN" "$SCRIPT" --list "$PYGATE_RUN_ID" 2>&1)"
   check "py-fallback list: gated pass row kinds+evidence" \
@@ -559,9 +559,9 @@ if command -v jq >/dev/null 2>&1 && command -v python3 >/dev/null 2>&1; then
   (cd "$WORK" && PATH="$FAKEBIN" "$BASH_BIN" "$SCRIPT" "$PYUNGATED_RUN_ID" PU1 pass >/dev/null 2>&1)
   PY_RESUME_UNGATED="$(cd "$WORK" && PATH="$FAKEBIN" "$BASH_BIN" "$SCRIPT" --resume "$PYUNGATED_RUN_ID" 2>&1)"
   check "py-fallback resume: ungated pass shows kinds -" \
-    "$(echo "$PY_RESUME_UNGATED" | grep -qE 'kinds:[[:space:]]*-' && echo yes)" "yes"
+    "$(grep -qE 'kinds:[[:space:]]*-' <<< "$PY_RESUME_UNGATED" && echo yes)" "yes"
   check "py-fallback resume: ungated pass shows evidence ungated" \
-    "$(echo "$PY_RESUME_UNGATED" | grep -qE 'evidence:[[:space:]]*ungated' && echo yes)" "yes"
+    "$(grep -qE 'evidence:[[:space:]]*ungated' <<< "$PY_RESUME_UNGATED" && echo yes)" "yes"
 
   # n/a: a fresh blocked-with-kinds record written entirely under the fallback
   PYBLOCK_RUN_ID="test-run-py-blocked"
@@ -569,7 +569,7 @@ if command -v jq >/dev/null 2>&1 && command -v python3 >/dev/null 2>&1; then
   (cd "$WORK" && PATH="$FAKEBIN" "$BASH_BIN" "$SCRIPT" "$PYBLOCK_RUN_ID" PB1 blocked --kinds bake >/dev/null 2>&1)
   PY_RESUME_NA="$(cd "$WORK" && PATH="$FAKEBIN" "$BASH_BIN" "$SCRIPT" --resume "$PYBLOCK_RUN_ID" 2>&1)"
   check "py-fallback resume: blocked shows evidence n/a" \
-    "$(echo "$PY_RESUME_NA" | grep -qE 'evidence:[[:space:]]*n/a' && echo yes)" "yes"
+    "$(grep -qE 'evidence:[[:space:]]*n/a' <<< "$PY_RESUME_NA" && echo yes)" "yes"
   PY_LIST_NA="$(cd "$WORK" && PATH="$FAKEBIN" "$BASH_BIN" "$SCRIPT" --list "$PYBLOCK_RUN_ID" 2>&1)"
   check "py-fallback list: blocked row shows evidence n/a" \
     "$(echo "$PY_LIST_NA" | awk -F'\t' '$1=="PB1"{print $6}')" "n/a"
@@ -619,9 +619,9 @@ check "persona list: header row has persona as trailing column (deliberate chang
 
 PERSONA_RESUME_OUT="$(cd "$WORK" && bash "$SCRIPT" --resume "$PERSONA_RUN_ID")"
 check "persona resume: last record shows criterion_id C1" \
-  "$(echo "$PERSONA_RESUME_OUT" | grep -qE 'criterion_id:[[:space:]]+C1' && echo yes)" "yes"
+  "$(grep -qE 'criterion_id:[[:space:]]+C1' <<< "$PERSONA_RESUME_OUT" && echo yes)" "yes"
 check "persona resume: last record shows persona user" \
-  "$(echo "$PERSONA_RESUME_OUT" | grep -qE 'persona:[[:space:]]+user' && echo yes)" "yes"
+  "$(grep -qE 'persona:[[:space:]]+user' <<< "$PERSONA_RESUME_OUT" && echo yes)" "yes"
 
 # --- Case 32: no-persona upsert of C1 still replaces the no-persona C1
 # (back-compat) and does NOT touch the persona-scoped records -------------
@@ -669,7 +669,7 @@ RC_PGATE_NOEV=$?
 check "persona gate: pass without persona-scoped evidence REJECTED" \
   "$([[ "$RC_PGATE_NOEV" -ne 0 ]] && echo yes)" "yes"
 check "persona gate: rejection names the persona-scoped path" \
-  "$(echo "$PGATE_NOEV_ERR" | grep -qF 'evidence/participant/PC1/bake-read-back.json' && echo yes)" "yes"
+  "$(grep -qF 'evidence/participant/PC1/bake-read-back.json' <<< "$PGATE_NOEV_ERR" && echo yes)" "yes"
 check "persona gate: rejected pass did not add a second record" \
   "$(get "$PGATE_CKPT_FILE" '.criteria | length')" "1"
 
@@ -681,7 +681,7 @@ RC_PGATE_PLAIN=$?
 check "persona gate: no-persona pass can't reuse admin's evidence, REJECTED" \
   "$([[ "$RC_PGATE_PLAIN" -ne 0 ]] && echo yes)" "yes"
 check "persona gate: no-persona rejection names the non-scoped path" \
-  "$(echo "$PGATE_PLAIN_ERR" | grep -qF 'evidence/PC1/bake-read-back.json' && echo yes)" "yes"
+  "$(grep -qF 'evidence/PC1/bake-read-back.json' <<< "$PGATE_PLAIN_ERR" && echo yes)" "yes"
 
 # --- Case 34: persona record identity + persona-scoped gate under the
 # jq-masked python3 fallback ----------------------------------------------
@@ -755,7 +755,7 @@ VGATE_COMPUTED_ERR="$(cd "$WORK" && bash "$SCRIPT" "$VGATE_RUN_ID" VC1 pass --ki
 RC_VGATE_COMPUTED=$?
 check "value gate: computed match:false rejected" "$([[ "$RC_VGATE_COMPUTED" -ne 0 ]] && echo yes)" "yes"
 check "value gate: computed match:false stderr names match:false" \
-  "$(echo "$VGATE_COMPUTED_ERR" | grep -qF 'match:false' && echo yes)" "yes"
+  "$(grep -qF 'match:false' <<< "$VGATE_COMPUTED_ERR" && echo yes)" "yes"
 check "value gate: computed match:false record not written" \
   "$([[ ! -f "$VGATE_CKPT_FILE" ]] && echo yes)" "yes"
 
@@ -1166,9 +1166,9 @@ check "resume-order parity: C1's verdict updated in place (fail)" \
 
 RORDER_RESUME_OUT="$(cd "$WORK" && bash "$SCRIPT" --resume "$RORDER_RUN_ID")"
 check "resume-order parity: --resume returns C2 as last (not C1)" \
-  "$(echo "$RORDER_RESUME_OUT" | grep -qE 'criterion_id:[[:space:]]+C2' && echo yes)" "yes"
+  "$(grep -qE 'criterion_id:[[:space:]]+C2' <<< "$RORDER_RESUME_OUT" && echo yes)" "yes"
 check "resume-order parity: --resume skip-to line names C2" \
-  "$(echo "$RORDER_RESUME_OUT" | grep -qF 'Skip all criteria up to and including: C2' && echo yes)" "yes"
+  "$(grep -qF 'Skip all criteria up to and including: C2' <<< "$RORDER_RESUME_OUT" && echo yes)" "yes"
 
 # --- Case 59-63: Plan H1 Task 3 (#2 binding) — the pass-gate independently
 # RE-DERIVES a criterion's required evidence kinds from its checklist.json
@@ -1196,7 +1196,7 @@ RC_KGATE2_REJ=$?
 check "kinds-gate: mutating criterion pass --kinds bake (drops human-action) rejected" \
   "$([[ "$RC_KGATE2_REJ" -ne 0 ]] && echo yes)" "yes"
 check "kinds-gate: reject message names the missing kind human-action" \
-  "$(echo "$KGATE2_REJ_ERR" | grep -qF 'human-action' && echo yes)" "yes"
+  "$(grep -qF 'human-action' <<< "$KGATE2_REJ_ERR" && echo yes)" "yes"
 check "kinds-gate: reject writes no checkpoint file" \
   "$([[ ! -f "$KGATE2_DIR/checkpoint.json" ]] && echo yes)" "yes"
 
@@ -1224,7 +1224,7 @@ RC_KGATE2_NOROW=$?
 check "kinds-gate: criterion absent from checklist.json -> pass with no --kinds still accepted" \
   "$RC_KGATE2_NOROW" "0"
 check "kinds-gate: absent-row pass keeps the un-gated stderr note" \
-  "$(echo "$KGATE2_NOROW_ERR" | grep -qi 'un-gated\|ungated' && echo yes)" "yes"
+  "$(grep -qi 'un-gated\|ungated' <<< "$KGATE2_NOROW_ERR" && echo yes)" "yes"
 
 # --- Case 62: a read-only criterion (row derives the EMPTY set) -> any/no
 # kinds accepted; an empty derivation must NOT force gating ----------------
@@ -1233,7 +1233,7 @@ RC_KGATE2_RO=$?
 check "kinds-gate: read-only criterion (empty derivation) pass with no --kinds accepted" \
   "$RC_KGATE2_RO" "0"
 check "kinds-gate: read-only pass with no --kinds still gets the un-gated note" \
-  "$(echo "$KGATE2_RO_ERR" | grep -qi 'un-gated\|ungated' && echo yes)" "yes"
+  "$(grep -qi 'un-gated\|ungated' <<< "$KGATE2_RO_ERR" && echo yes)" "yes"
 
 (cd "$WORK" && bash "$RECORD_SCRIPT" "$KGATE2_RUN_ID" C_RO bake --read-back '{"x":1}' --multiplicity N >/dev/null)
 RC_KGATE2_RO_EXTRA="$(cd "$WORK" && bash "$SCRIPT" "$KGATE2_RUN_ID" C_RO pass --kinds bake >/dev/null 2>&1; echo $?)"
@@ -1272,7 +1272,7 @@ EOF
   check "py-fallback kinds-gate: drop human-action rejected" \
     "$([[ "$RC_PYKGATE_REJ" -ne 0 ]] && echo yes)" "yes"
   check "py-fallback kinds-gate: reject names human-action" \
-    "$(echo "$PYKGATE_REJ_ERR" | grep -qF 'human-action' && echo yes)" "yes"
+    "$(grep -qF 'human-action' <<< "$PYKGATE_REJ_ERR" && echo yes)" "yes"
   check "py-fallback kinds-gate: reject writes no checkpoint file" \
     "$([[ ! -f "$PYKGATE_DIR/checkpoint.json" ]] && echo yes)" "yes"
 
@@ -1494,6 +1494,58 @@ check "CP7: stub .md + no toolstream + no HAR is not an error (exit 0)" "$CP7_RC
 check "CP7: exactly one capture_probed" "$(cp_count "$CP7_DIR" cp7)" "1"
 check "CP7: mere presence of a .playwright-mcp/*.md is NOT driver-log" \
   "$(cp_field "$CP7_DIR" cp7 channel)" "none"
+
+# --- CP7b: the current Playwright server writes session-<time>/session.md
+CP7B_DIR="$WORK/cp-pwmcp-nested"; mkdir -p "$CP7B_DIR/.playwright-mcp/session-17" "$CP7B_DIR/.qa/runs/cp7b"
+echo '{}' > "$CP7B_DIR/.qa/runs/cp7b/run-manifest.json"
+write_real_session_log "$CP7B_DIR/.playwright-mcp/session-17/session.md"
+( cd "$CP7B_DIR" || exit 1; unset QA_SESSION_LOG QA_NETWORK_LOG; bash "$SCRIPT" cp7b C1 pass >/dev/null 2>&1 )
+check "CP7b: a session log in its own folder is a driver log" "$(cp_field "$CP7B_DIR" cp7b channel)" "driver-log"
+mkdir "$CP7B_DIR/.playwright-mcp/session-18"; echo '# session' > "$CP7B_DIR/.playwright-mcp/session-18/session.md"; touch -t 203001010000 "$CP7B_DIR/.playwright-mcp/session-18/session.md"
+rm -rf "$CP7B_DIR/.qa"; mkdir -p "$CP7B_DIR/.qa/runs/cp7c"; echo '{}' > "$CP7B_DIR/.qa/runs/cp7c/run-manifest.json"; touch "$CP7B_DIR/.playwright-mcp/session-17/session.md"   # another run beside the same log would make its owner unknown
+( cd "$CP7B_DIR" || exit 1; unset QA_SESSION_LOG QA_NETWORK_LOG; bash "$SCRIPT" cp7c C1 pass >/dev/null 2>&1; rm -f .qa/runs/cp7c/toolstream.jsonl; bash "${SCRIPT%/skills/*}/scripts/session-preflight.sh" cp7c > sp.out 2>&1 )
+check "CP7c: a newer log without calls does not hide the good one" "$(cp_field "$CP7B_DIR" cp7c channel)" "driver-log"
+check "CP7c: and session-preflight reads the same log" "$(grep -c "session-17/session.md" "$CP7B_DIR/sp.out")" "1"
+
+# --- CP7e: one Playwright server, two runs, one log. Each run gets its own calls only.
+CP7E_DIR="$WORK/cp-pwmcp-shared"; E_LOG="$CP7E_DIR/.playwright-mcp/session-1/session.md"; mkdir -p "${E_LOG%/*}"
+EMIT="${SCRIPT%/*}/journal-emit.sh"; SPF="${SCRIPT%/skills/*}/scripts/session-preflight.sh"
+e_call() { printf '\n### Tool call: browser_click\n- Result\n```json\n{\n  "code": "await page.locator(\x27#%s\x27).click();"\n}\n```\n' "$1" >> "$E_LOG"; }
+e_codes() { python3 -c 'import json,sys; print(",".join(json.loads(l)["args"]["code"].split("#")[1].split("\x27")[0] for l in open(sys.argv[1])))' "$CP7E_DIR/.qa/runs/$1/toolstream.jsonl" 2>/dev/null; }
+( cd "$CP7E_DIR" || exit 1; unset QA_SESSION_LOG QA_NETWORK_LOG; e_call before; bash "$EMIT" phase e1 verify >/dev/null; e_call one
+  sleep 0.05; bash "$EMIT" phase e2 verify >/dev/null; bash "$SCRIPT" e2 C1 pass >/dev/null 2>&1; e_call two
+  bash "$EMIT" phase e3 verify >/dev/null; e_call three; for R in e1 e2 e3; do bash "$SPF" $R >/dev/null 2>&1; done
+  bash "$SCRIPT" late C1 pass >/dev/null 2>&1 )
+check "CP7e: the first run gets its own call" "$(e_codes e1)" "one"
+check "CP7e: the second gets its own" "$(e_codes e2)" "two"
+check "CP7e: the third gets its own" "$(e_codes e3)" "three"
+check "CP7e: before its own first call a run has no capture" "$(cp_field "$CP7E_DIR" e2 channel)" "none"
+check "CP7e: a run with no journal from its start is not given a shared log" "$(cp_field "$CP7E_DIR" late channel)" "none"
+
+# --- CP7f: interleaved runs, and one whose journal is opened late, on the same log
+CP7F_DIR="$WORK/cp-pwmcp-mixed"; E_LOG="$CP7F_DIR/.playwright-mcp/session-1/session.md"; mkdir -p "${E_LOG%/*}"; E_DIR="$CP7E_DIR"; CP7E_DIR="$CP7F_DIR"
+( cd "$CP7F_DIR" || exit 1; unset QA_SESSION_LOG QA_NETWORK_LOG; bash "$EMIT" phase f1 verify >/dev/null; e_call a1
+  bash "$EMIT" phase f2 verify >/dev/null; bash "${SCRIPT%/*}/qa-resume.sh" f1 >/dev/null 2>&1; e_call a2; bash "$EMIT" phase f1 report >/dev/null
+  bash "$SCRIPT" f2 C1 pass >/dev/null 2>&1; e_call b1; bash "$EMIT" phase f1 verify >/dev/null; e_call a3
+  mkdir -p .qa/runs/f3; e_call c1; bash "$SCRIPT" f3 C1 pass >/dev/null 2>&1; e_call c2
+  for R in f1 f2 f3; do bash "$SPF" $R >/dev/null 2>&1; done )
+check "CP7f: a resumed run gets every stretch of its own, and none that another run shared" "$(e_codes f1)" "a1,a2"
+check "CP7f: the run between has only its own" "$(e_codes f2)" "b1"
+check "CP7f: with no call of its own yet it had no capture" "$(cp_field "$CP7F_DIR" f2 channel)" "none"
+check "CP7f: the late one has what came after its journal" "$(e_codes f3)" "c2"
+( cd "$CP7F_DIR" || exit 1; cp "$E_LOG" old.md; sleep 0.05; bash "$EMIT" phase f4 verify >/dev/null; QA_SESSION_LOG=old.md bash "$SPF" f4 >/dev/null 2>&1 )
+check "CP7f: a named log from before the run is not its own" "$(e_codes f4)" ""
+( cd "$CP7F_DIR" || exit 1; unset QA_SESSION_LOG; bash "$EMIT" phase f5 verify >/dev/null; e_call try1; mv .qa/runs/f5 old-f5; bash "$EMIT" phase f5 verify >/dev/null; e_call try2; bash "$SPF" f5 >/dev/null 2>&1 )
+check "CP7f: a run started again under the same id does not get the first try's calls" "$(e_codes f5)" "try2"
+CP7E_DIR="$E_DIR"
+
+# --- CP7d: a log from before the run belongs to another run and is no capture of this one
+CP7D_DIR="$WORK/cp-pwmcp-old"; mkdir -p "$CP7D_DIR/.playwright-mcp/session-1" "$CP7D_DIR/.qa/runs/cp7d"
+write_real_session_log "$CP7D_DIR/.playwright-mcp/session-1/session.md"; cp "$CP7D_DIR/.playwright-mcp/session-1/session.md" "$CP7D_DIR/.playwright-mcp/flat.md"
+touch -t 202001010000 "$CP7D_DIR/.playwright-mcp/session-1/session.md" "$CP7D_DIR/.playwright-mcp/flat.md"; echo '{}' > "$CP7D_DIR/.qa/runs/cp7d/run-manifest.json"
+( cd "$CP7D_DIR" || exit 1; unset QA_SESSION_LOG QA_NETWORK_LOG; bash "$SCRIPT" cp7d C1 pass >/dev/null 2>&1; bash "${SCRIPT%/skills/*}/scripts/session-preflight.sh" cp7d >/dev/null 2>&1 )
+check "CP7d: an old session log is not this run's capture" "$(cp_field "$CP7D_DIR" cp7d channel)" "none"
+check "CP7d: and no toolstream is made from it" "$([[ -s "$CP7D_DIR/.qa/runs/cp7d/toolstream.jsonl" ]] && echo made)" ""
 
 # --- CP8: toolstream WINS over a resolvable driver log (a live-hook
 # toolstream is the channel session-preflight.sh itself refuses to overwrite)
@@ -1799,9 +1851,9 @@ check "CP25: criteria projection is identical with and without the canary" \
 # (c) the ungated-pass resume pair, asserted TOGETHER on the jq path
 CP25_RESUME="$( cd "$CP25_DIR" && bash "$SCRIPT" --resume cp25 )"
 check "CP25: jq resume of an ungated pass shows kinds '-' (canary present)" \
-  "$(printf '%s' "$CP25_RESUME" | grep -qE 'kinds:[[:space:]]+-' && echo yes)" "yes"
+  "$(grep -qE 'kinds:[[:space:]]+-' <<< "$CP25_RESUME" && echo yes)" "yes"
 check "CP25: jq resume of an ungated pass shows evidence ungated (canary present)" \
-  "$(printf '%s' "$CP25_RESUME" | grep -qE 'evidence:[[:space:]]+ungated' && echo yes)" "yes"
+  "$(grep -qE 'evidence:[[:space:]]+ungated' <<< "$CP25_RESUME" && echo yes)" "yes"
 check "CP25: jq --list of an ungated pass shows kinds '-' + evidence ungated" \
   "$( cd "$CP25_DIR" && bash "$SCRIPT" --list cp25 | awk -F'\t' '$1=="U1"{print $5","$6}')" "-,ungated"
 
@@ -1813,9 +1865,9 @@ if [[ -n "${NOJQBIN:-}" && -d "${NOJQBIN:-/nonexistent}" ]]; then
     PATH="$NOJQBIN" "$(command -v bash)" "$SCRIPT" cp25p U1 pass >/dev/null 2>&1 )
   CP25P_RESUME="$( cd "$CP25P_DIR" && PATH="$NOJQBIN" "$(command -v bash)" "$SCRIPT" --resume cp25p 2>&1 )"
   check "CP25: py-engine resume of an ungated pass shows kinds '-' (canary present)" \
-    "$(printf '%s' "$CP25P_RESUME" | grep -qE 'kinds:[[:space:]]*-' && echo yes)" "yes"
+    "$(grep -qE 'kinds:[[:space:]]*-' <<< "$CP25P_RESUME" && echo yes)" "yes"
   check "CP25: py-engine resume of an ungated pass shows evidence ungated (canary present)" \
-    "$(printf '%s' "$CP25P_RESUME" | grep -qE 'evidence:[[:space:]]*ungated' && echo yes)" "yes"
+    "$(grep -qE 'evidence:[[:space:]]*ungated' <<< "$CP25P_RESUME" && echo yes)" "yes"
   check "CP25: py-engine — capture_probed never reaches checkpoint.json" \
     "$(grep -c 'capture_probed' "$CP25P_DIR/.qa/runs/cp25p/checkpoint.json" 2>/dev/null)" "0"
 else

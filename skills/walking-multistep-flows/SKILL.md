@@ -106,7 +106,7 @@ The entire wizard is **one criterion**; all steps roll into one verdict.
 | Any step returns 4xx/5xx, data not saved, or state did not advance | `fail` — name the step |
 | Terminal action 2xx but dependent entities missing / gate did not flip | `fail` — name step as `terminal action` |
 | Environment blocked progress (app down, auth lost, driver unreachable) | `blocked` |
-| Our tooling broke (MCP timeout, snapshot failed, script error) | `error` |
+| Our tooling broke (browser command timeout, snapshot failed, script error) | `error` |
 | Path deliberately not walked this run | `deferred` (state the reason) |
 
 **Stalled wizard:** If the wizard is stuck on a step with no error shown (spinner, no transition, no console error, no network request), treat it as `blocked` if the environment is the likely cause, or `fail` if a prior baking check showed the step ID/state never advanced. Record the last `domDigest`, last `console[]`, and last `network[]` from the observe-round as evidence. Do not loop more than three times without a new observable state change (see driving-browser-qa iteration cap).

@@ -45,11 +45,14 @@ run_engine() {
   QA_ENGINE=$E bash "$SH" add "$WORK/nope" "$F1" >/dev/null 2>&1; rc=$?; check "$E missing run dir exit 1" "$rc" "1"
   # parallel lanes: 8 concurrent adds of distinct selectors all land
   mkdir -p "$R/par"
-  for i in 1 2 3 4 5 6 7 8; do
-    QA_ENGINE=$E bash "$SH" add "$R/par" "{\"surfaceId\":\"page:Home\",\"detector\":\"contrast\",\"selector\":\"#c$i\"}" >/dev/null &
+  N=0; for r in 1 2 3 4 5 6 7 8 9 10 11 12; do
+    rm -f "$R/par/ux-sweep.json"
+    for i in 1 2 3 4 5 6 7 8; do
+      QA_ENGINE=$E bash "$SH" add "$R/par" "{\"surfaceId\":\"page:Home\",\"detector\":\"contrast\",\"selector\":\"#c$i\"}" >/dev/null &
+    done
+    wait; N=$((N + $(jq '.outsidePlan | length' "$R/par/ux-sweep.json")))
   done
-  wait
-  check "$E concurrent adds lose nothing" "$(jq '.outsidePlan | length' "$R/par/ux-sweep.json")" "8"
+  check "$E concurrent adds lose nothing" "$N" "96"
 }
 
 command -v jq >/dev/null 2>&1 && run_engine jq

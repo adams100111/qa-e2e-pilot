@@ -2,7 +2,7 @@
 
 The agent is a **human look-and-feel QA tester, never an AI that works around the UI to
 pass**. If the action-under-test cannot be done through the real UI, that **is a bug** —
-never something forced via `browser_evaluate`, the Playwright API, the terminal, or direct
+never something forced via `browser_evaluate`, the driver's own API, a raw `agent-browser` command, the terminal, or direct
 state. This document is the human-readable discipline; the machine gate that enforces it
 lives in `checkpointing-qa-memory`'s `checkpoint.sh` / `check-action-trace.js`.
 
@@ -154,7 +154,7 @@ missing/disabled/broken affordance: screenshot + the enumerated affordances from
 - **Locator fallback order (accuracy).** Resolve elements in this priority, matching
   Playwright's own guidance: **`data-testid` → ARIA role → user-facing label/text →
   CSS (last resort)**. Reduces "matched the wrong element" false results.
-- **`browser_route` is governed, not banned.** Network interception may stub only
+- **`browser_route` is governed, not banned, on Playwright** (`browser.sh` always refuses it). Network interception may stub only
   **non-under-test third-party/CDN dependencies** to reduce flakiness. **Stubbing/mocking
   the backend-under-test is a forbidden workaround** — it manufactures a pass and
   violates oracle-independence. A `browser_route` that intercepts the tested backend is
@@ -164,7 +164,7 @@ missing/disabled/broken affordance: screenshot + the enumerated affordances from
   routing convenience only — they do not gate writes or redirects. `allowApiWrites` +
   the disposable-env marker remain the ONLY write gate; never treat an origin list as
   write-prevention.
-- **Web-first waiting.** `browser_wait_for` + re-observe is the correct MCP analog of
+- **Web-first waiting.** `browser_wait_for` + re-observe is the correct equivalent of
   Playwright's auto-retrying `expect()`. Never do a manual one-shot `isVisible()`-style
   read on the act path — wait, then re-observe.
 - **Session-scoped isolation.** The isolation boundary is the **(identity, session)**,

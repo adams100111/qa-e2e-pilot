@@ -269,14 +269,14 @@ finding_nudge() {
       | .seq as $s | (($cur - $s)) as $d
       | select($d > 0 and ($d % $n) == 0 and $d <= (3 * $n))
       | (.observed.network // [])[]?, (.observed.console // [])[]? | select(type == "object")
-      | if has("level") then select(.level == "error") | ["console", ($s|tostring), "", "", "", (.text | sane | .[0:200])]
+      | if has("level") then select(.level == "error") | ["console", ($s|tostring), "", "", "", (.text | sane | .[0:200]), (.text | sane | gsub(" +"; " ") | .[0:60])]
         else select(((.status | type) == "number" and .status >= 500) or (.status == "unhandled-exception") or (.status == "page-crash"))
              | ["net", ($s|tostring), (.method | sane), (.url | sane), (.status | tostring), ""]
         end
-      | @tsv' 2>/dev/null)"
+      | join("\t")' 2>/dev/null)"
   else
     cands="$(grep '"observed":' "$tsf" 2>/dev/null | python3 -c '
-import json, sys
+import json, re, sys
 cur, n = int(sys.argv[1]), int(sys.argv[2])
 def sane(v):
     return v.replace("\t", " ").replace("\n", " ").replace("\r", " ") if isinstance(v, str) else ""
@@ -299,7 +299,7 @@ for line in sys.stdin:
             print("\t".join(["net", str(e["seq"]), sane(r.get("method")), sane(r.get("url")), str(st), ""]))
     for r in (ob.get("console") or []):
         if isinstance(r, dict) and r.get("level") == "error":
-            print("\t".join(["console", str(e["seq"]), "", "", "", sane(r.get("text"))[:200]]))
+            print("\t".join(["console", str(e["seq"]), "", "", "", sane(r.get("text"))[:200], re.sub(" +", " ", sane(r.get("text")))[:60]]))
 ' "$cur" "$n" 2>/dev/null)"
   fi
   [[ -z "$cands" ]] && return 0
@@ -330,8 +330,10 @@ for line in sys.stdin:
     fi
   fi
 
-  local kind seq method url status text key cls age
-  while IFS=$'\t' read -r kind seq method url status text; do
+  local kind seq method url status text start key cls age
+  # Split on a character that is not white space: `read` merges empty tab-separated fields, and a
+  # console row has three of them, so its text would land in the wrong field.
+  while IFS=$'\037' read -r kind seq method url status text start; do
     [[ -z "$kind" ]] && continue
     if [[ "$kind" == "net" ]]; then
       key="net"$'\t'"${url:0:1024}"$'\t'"${status}"
@@ -339,7 +341,7 @@ for line in sys.stdin:
       cls="$(bash "${ROOT}/scripts/classify-finding.sh" "$cfg_path" "$url" "$status" 2>/dev/null | tr '\n' ' ')"
       [[ "$cls" == *"originClass=in-scope"* && "$cls" == *"statusClass=fatal"* ]] || continue
     else
-      key="console"$'\t'"$(printf '%s' "$text" | tr -s ' \t' ' ' | cut -c1-60)"
+      key="console"$'\t'"${start}"
       printf '%s\n' "$journaled" | grep -qxF -- "$key" && continue
     fi
     age=$(( cur - seq ))
@@ -352,7 +354,7 @@ for line in sys.stdin:
       printf '%s' "Unjournaled finding: a console error (\"${text:0:120}\") was captured at toolstream seq ${seq} (${age} calls ago) and the journal has no finding_observed for it. qa-verify's ledger check fails the run at the end on exactly this gap — journal it now with journal.sh append ${run_id} '{\"event\":\"finding_observed\",\"criterionId\":\"${crit}\",\"source\":\"console\",\"channel\":\"toolstream\",\"method\":\"\",\"url\":\"\",\"status\":\"\",\"message\":\"<the console text>\",...}' (classify it with scripts/classify-finding.sh)."
     fi
     return 0
-  done <<< "$cands"
+  done <<< "$(tr '\t' '\037' <<< "$cands")"
   return 0
 }
 
@@ -603,11 +605,38 @@ print("true" if v else "false")
   local advisory=""
   advisory="$(detect_clock_advisory "$tool_name" "$tool_input" 2>/dev/null)" || advisory=""
 
+  # --- values typed as secrets in this run (scripts/browser/secrets.js), whatever file or script they
+  # came from, are taken out before anything else reads the call. When that cannot be checked, the call
+  # is recorded without its content. ---
+  local run_dir="${QA_BASE}/${run_id}" shot_input="$tool_input" shot_response="$tool_response" # a screenshot is looked up under its real name
+  if [[ -f "${run_dir}/.browser-secrets" ]]; then
+    local in_as="other" out_as="other" clean_in="" clean_out="" withheld="withheld: it could not be checked for secrets typed in this run"
+    [[ "$tool_name" == "Bash" ]] && in_as="command" out_as="output"
+    if clean_in="$(printf '%s' "$tool_input" | node "${ROOT}/scripts/browser/secrets.js" scrub "$run_dir" "$in_as")" && [[ -n "$clean_in" ]] \
+      && clean_out="$(printf '%s' "$tool_response" | node "${ROOT}/scripts/browser/secrets.js" scrub "$run_dir" "$out_as")" && [[ -n "$clean_out" ]]; then
+      tool_input="$clean_in"; tool_response="$clean_out"
+    else
+      export QA_TOOLSTREAM_WITHHELD=1
+      tool_input="{\"_captureHookNote\":\"${withheld}\"}"; tool_response="\"${withheld}\""
+    fi
+  fi
+
   # --- redact Bash args; browser_type/browser_fill_form typed values (secret
   # fields + redactedKeys/secretPatterns, see header (c)); every other tool's
   # args are recorded in full. A redact failure never records the args
   # unredacted: for Bash and the browser typing tools alike, a failed/empty
   # redact output is replaced by a placeholder marker instead. ---
+  # A shell call of scripts/browser.sh holds what was typed into the page. The act itself is recorded
+  # with secrets removed, so here only the typed values are masked; the rest of the command is kept.
+  if [[ "$tool_name" == "Bash" ]] && [[ "$tool_input" == *browser.sh* ]]; then
+    local typed="" # browser.sh itself needs node, so it is there
+    typed="$(printf '%s' "$tool_input" | node "${ROOT}/scripts/browser/mask.js" 2>/dev/null)"
+    [[ -n "$typed" ]] && tool_input="$typed" || tool_input='{"_captureHookNote":"masking failed; command withheld"}'
+  fi
+  # One command-line value has a size limit; past it nothing at all would be recorded.
+  if [[ "${#tool_input}" -gt 100000 ]]; then
+    tool_input="{\"_captureHookNote\":\"arguments too large to store (${#tool_input} characters)\"}"
+  fi
   local args_json="$tool_input"
   local browser_secrets="[]" browser_redact_failed="false"
   if [[ "$tool_name" == "Bash" ]]; then
@@ -634,6 +663,13 @@ print("true" if v else "false")
     if [[ -n "$rb_args" && -n "$rb_secrets" ]]; then
       args_json="$rb_args"
       browser_secrets="$rb_secrets"
+      # typed with the Playwright tools: remember it, so no other call of the run records it either
+      if [[ "$rb_secrets" != "[]" ]] && command -v node >/dev/null 2>&1; then
+        printf '%s' "$rb_secrets" | node "${ROOT}/scripts/browser/secrets.js" learn "$run_dir" \
+          || { warn "a typed secret could not be remembered, so the calls of this run are recorded without their content"
+               [[ -f "${run_dir}/.browser-secrets" ]] || echo unavailable > "${run_dir}/.browser-secrets"
+               export QA_TOOLSTREAM_WITHHELD=1; } # this act is recorded: its typed value is out already
+      fi
     else
       warn "redact-browser failed for ${tool_name}, recording a placeholder instead of risking a typed secret"
       args_json='{"_captureHookNote":"redact failed; args withheld to avoid a potential unredacted secret"}'
@@ -735,7 +771,7 @@ sys.stdout.write(body)
       elif has_py; then
         hook_cwd="$(python3 -c 'import json,sys; print(json.loads(sys.stdin.read()).get("cwd") or "")' <<< "$input" 2>/dev/null)"
       fi
-      screenshot_json="$(screenshot_capture "$tool_input" "$tool_response" "$hook_cwd" 2>/dev/null)" || screenshot_json=""
+      screenshot_json="$(screenshot_capture "$shot_input" "$shot_response" "$hook_cwd" 2>/dev/null)" || screenshot_json=""
       ;;
   esac
 
