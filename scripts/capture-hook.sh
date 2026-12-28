@@ -92,7 +92,7 @@ has_py() { command -v python3 >/dev/null 2>&1; }
 
 warn() { echo "capture-hook: $*" >&2; }
 # shellcheck source=/dev/null
-. "${ROOT}/scripts/run-owner.sh" 2>/dev/null || { warn "run-owner.sh is missing, no-op"; exit 0; }
+. "${ROOT}/scripts/run-owner.sh" 2>/dev/null || { cat >/dev/null 2>&1; warn "run-owner.sh is missing, no-op"; exit 0; }
 
 # ---------------------------------------------------------------------------
 # Clock/time-travel advisory scan (Plan H3 Task 2, #7).

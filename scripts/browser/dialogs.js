@@ -48,8 +48,14 @@ class Keeper {
     return null;
   }
   state() { return read(path.join(this.rec.dir, 'state.json')); }
-  // The keeper writes its own pid: after a restart the number can belong to any other program.
-  alive() { const s = this.state(); return !!s && s.pid === this.rec.pid && running(this.rec.pid); }
+  // After a restart the pid can belong to any other program, so the keeper also shows that it is at work: it
+  // renews the time of its file twice a second. After a pause of the machine it gets a moment to do so.
+  alive() {
+    const age = () => { try { return Date.now() - fs.statSync(path.join(this.rec.dir, 'state.json')).mtimeMs; } catch (e) { return Infinity; } };
+    const s = this.state(); if (!s || s.pid !== this.rec.pid) return false;
+    for (const until = Date.now() + 3000; running(this.rec.pid); pause(50)) { if (age() < 15000) return true; if (Date.now() > until) return false; }
+    return false;
+  }
   // The dialog to answer now: the last one that opened.
   open() { const s = this.state(); return s && s.dialogs.length ? s.dialogs[s.dialogs.length - 1] : null; }
   tell(cmd) {
@@ -120,7 +126,7 @@ function runner() {
 // When a dialog is open, agent-browser says "clicked" both for the click that opened it and for one that a
 // timer's dialog swallowed (measured). So the keeper counts the input that did reach the page, from a script
 // world of its own that the page cannot see. The count arrives before the page's own handler runs.
-const WORLD = 'qa-input', INPUTS = ['click', 'auxclick', 'contextmenu', 'mouseup', 'drop', 'keydown'];
+const WORLD = 'qa-input', INPUTS = ['click', 'dblclick', 'auxclick', 'contextmenu', 'mouseup', 'drop', 'keydown'];
 const INPUT = 'for (const t of ' + JSON.stringify(INPUTS) + ') addEventListener(t, (e) => { if (e.isTrusted) __qaInput(t); }, { capture: true, passive: true });';
 function keep(dir) {
   const { ws: url, target } = read(path.join(dir, 'config.json')), state = { pid: process.pid, ready: false, done: 0, failed: '', dialogs: [], input: {} };
@@ -163,8 +169,8 @@ function keep(dir) {
       if (target) { await call('Target.setDiscoverTargets', { discover: true }); await own(target); } else await call('Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: false, flatten: true, filter: [{ type: 'page' }] });
       await call('Browser.getVersion');                // what was sent before this has been handled
       state.ready = true; save();
-      const tick = () => (fs.existsSync(dir) ? look() : process.exit(0));
-      fs.watch(dir, tick).on('error', tick); setInterval(tick, 500);
+      const tick = () => (fs.existsSync(dir) ? look() : process.exit(0)), beat = () => { const now = new Date(); try { fs.utimesSync(path.join(dir, 'state.json'), now, now); } catch (e) { /* tick ends it */ } tick(); };
+      fs.watch(dir, tick).on('error', tick); setInterval(beat, 500);
     } catch (e) { quit(e.message); }
   };
 }

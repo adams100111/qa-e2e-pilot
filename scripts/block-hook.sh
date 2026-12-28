@@ -70,7 +70,7 @@ WRITE_PROBE_GATE_JS="${ROOT}/skills/probing-apis-through-browser/scripts/write-p
 warn() { echo "block-hook: $*" >&2; }
 QA_BASE=".qa/runs"; RUN=""
 # shellcheck source=/dev/null
-. "${ROOT}/scripts/run-owner.sh" 2>/dev/null || { warn "run-owner.sh is missing, fail-open (allow)"; exit 0; }
+. "${ROOT}/scripts/run-owner.sh" 2>/dev/null || { cat >/dev/null 2>&1; warn "run-owner.sh is missing, fail-open (allow)"; exit 0; }
 
 # Emit the deny JSON on stdout and exit 2. Called from within main(); `exit`
 # inside a sourced function terminates the whole script (not just main), so

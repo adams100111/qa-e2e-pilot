@@ -239,11 +239,19 @@ held() { # <reply, or nothing> [verb] [act]: the last act is waiting, and its re
 gaps() { jq '[.steps[]|select(.gap)]|length' "$WORK/p/$(b session-log | jq -r .path)"; }
 heldrec() { TS | tail -n "+$((N0+1))" | jq -r 'select(.args.target=="#held").tool' | wc -l | tr -d ' '; }
 fresh; b browser_navigate '{"url":"http://app.test/1"}' >/dev/null; G="$(gaps)"
-held '{"success":true,"data":{"clicked":"#held"},"error":null}'; b browser_snapshot '{}' >/dev/null; check "work goes on" "$?" 0; check "an act that was done is recorded" "$(heldrec)" "1"; check "without a gap" "$(gaps)" "$G"
+held '{"success":true,"data":{"filled":"#held"},"error":null}' fill; b browser_snapshot '{}' >/dev/null; check "work goes on" "$?" 0; check "an act that was done is recorded" "$(heldrec)" "1"; check "without a gap" "$(gaps)" "$G"
 held '{"success":false,"data":null,"error":"A JavaScript alert dialog is blocking the page: \"x\". Resolve it with `dialog accept` or `dialog dismiss`, then retry `click`."}'; OUT="$(b browser_snapshot '{}')"
 check "an act that was refused is not recorded" "$(heldrec)" "0"; contains "and it says so" "$OUT" "was not done"; check "that is no gap" "$(gaps)" "$G"
 held '{"success":true,"data":{"clicked":"#held","dialogOpened":true},"error":null}'; OUT="$(b browser_snapshot '{}')"
 check "an act that may have been swallowed is not recorded as done" "$(heldrec)" "0"; contains "and it says to look" "$OUT" "not known"; check "the log shows a gap" "$(gaps)" "$((G+1))"
+PROOF="$(cd "$WORK/p" && node -e '
+const { Session } = require(process.argv[1]); const s = new Session({ dir: ".qa/runs/r1", runId: "r1", bin: "x" }); let now = {};
+s.keeper = () => ({ state: () => ({ input: now }), open: () => null });
+const t = (verb, before, after, data) => { now = after; return s.arrived({ verb, input: before }, [data || {}]) ? "done" : "unknown"; };
+console.log([t("click", { click: 3 }, { click: 3 }), t("click", { click: 3 }, { click: 4 }), t("click", { click: 3 }, { click: 3 }, { dialogOpened: true }), t("dblclick", {}, { click: 1 }), t("dblclick", {}, { click: 2, dblclick: 1 }), t("press", {}, { keydown: 1 }), t("fill", {}, {}), t("fill", {}, {}, { dialogOpened: true })].join(" "));' "$ROOT/scripts/browser/session.js")"
+check "a click, double click or key counts only when it reached the page, whatever the reply says" "$PROOF" "unknown done unknown unknown done done done unknown"
+STALE="$(sleep 60 >/dev/null 2>&1 & P=$!; mkdir -p "$WORK/kd"; echo "{\"pid\":$P,\"ready\":true,\"done\":0,\"dialogs\":[{\"id\":1,\"type\":\"alert\",\"message\":\"old\"}],\"input\":{}}" > "$WORK/kd/state.json"; touch -t 202001010000 "$WORK/kd/state.json"
+node -e 'const { Keeper } = require(process.argv[1]); console.log(new Keeper({ dir: process.argv[2], pid: +process.argv[3] }).alive())' "$ROOT/scripts/browser/dialogs.js" "$WORK/kd" "$P"; kill "$P")"; check "a watcher from before a restart is not taken for a living one" "$STALE" "false"
 held ''; OUT="$(b browser_snapshot '{}')"; check "an act without a reply is not recorded as done" "$(heldrec)" "0"; contains "and it says so too" "$OUT" "not known"; check "and leaves a gap" "$(gaps)" "$((G+2))"; b browser_snapshot '{}' >/dev/null; check "once" "$?/$(gaps)" "0/$((G+2))"
 held '{"success":true,"data":{"url":"http://app.test/2?password=pw77x","title":"Two"},"error":null}' open '{"cap":"browser_navigate","args":{"url":"http://app.test/2"}}'; OUT="$(b browser_snapshot '{}')"
 check "a page whose dialog was answered is recorded with its load window" "$(TS | tail -n "+$((N0+1))" | jq -r '.tool|sub(".*browser_";"")' | head -2 | paste -sd' ' -)" "navigate network_requests"; not_contains "without a secret from its address" "$OUT$(TS)" "pw77x"

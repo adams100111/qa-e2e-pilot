@@ -287,12 +287,15 @@ rm -rf "$FAKEBIN_NONODE" "$HERE/.err3"
 # ===========================================================================
 FAKEROOT="$HERE/.fakeroot-crash"
 rm -rf "$FAKEROOT"
-mkdir -p "$FAKEROOT/skills/driving-browser-qa/scripts"
+mkdir -p "$FAKEROOT/skills/driving-browser-qa/scripts" "$FAKEROOT/scripts"; cp "$ROOT/scripts/run-owner.sh" "$FAKEROOT/scripts/"
 printf 'throw new Error("boom");\nmodule.exports = { mutates: function(){ return true; } };\n' \
   > "$FAKEROOT/skills/driving-browser-qa/scripts/parse-session-log.js"
 in3="$(jq -n --arg f '() => { localStorage.setItem("k","v"); }' '{function:$f}')"
 OUT="$(printf '%s' "$(evt "$EVAL_TOOL" "$in3")" | CLAUDE_PLUGIN_ROOT="$FAKEROOT" bash "$HOOK" 2>"$HERE/.err4")"; RC=$?
 check "classifier crash (require throws): fail-open exit 0, not a wrongful deny" "$RC" "0"
+contains "and it was the classifier that crashed" "$(cat "$HERE/.err4")" "classif"
+rm "$FAKEROOT/scripts/run-owner.sh"; BIG="$(head -c 300000 /dev/zero | tr '\0' x)"
+OUT="$(printf '{"tool_name":"Bash","tool_input":{"command":"%s"}}' "$BIG" | CLAUDE_PLUGIN_ROOT="$FAKEROOT" bash "$HOOK" 2>/dev/null)"; check "an incomplete install allows the call and still takes its input" "$?" "0"
 rm -rf "$FAKEROOT" "$HERE/.err4"
 
 # ---------------------------------------------------------------------------

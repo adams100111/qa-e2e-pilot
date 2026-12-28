@@ -27,7 +27,7 @@ const dialogs = require('./dialogs.js');
 // The daemon's log names some commands differently.
 // The commands that change the page, and the input that must have reached it for "done" to be true.
 const ACTS = /^(open|back|click|dblclick|fill|type|press|select|hover|drag|upload|check|uncheck|eval|tab)$/;
-const PROOF = { click: ['click', 'auxclick', 'contextmenu'], dblclick: ['click', 'auxclick'], check: ['click'], uncheck: ['click'], press: ['keydown'], drag: ['mouseup', 'drop'] };
+const PROOF = { click: ['click', 'auxclick', 'contextmenu'], dblclick: ['dblclick'], press: ['keydown'], drag: ['mouseup', 'drop'] };
 const LOGGED = { eval: 'evaluate', open: 'navigate' };
 
 class DriverError extends Error {
@@ -239,9 +239,10 @@ class Session {
     if (this.onSettled) this.onSettled(w.act, out && out.data);
     return '';
   }
-  // agent-browser reports input as done when a dialog was open by then, also when that dialog swallowed it.
+  // agent-browser can report input as done when a dialog swallowed it, with and without "dialogOpened"
+  // (measured), so clicks, keys and drags count only when they reached the page.
   arrived(w, data) {
-    if (!data.some((d) => d && d.dialogOpened)) return true;
+    if (!PROOF[w.verb]) return !data.some((d) => d && d.dialogOpened);
     const k = this.keeper(), s = k && k.state(), count = (from) => (PROOF[w.verb] || []).reduce((n, t) => n + ((from || {})[t] || 0), 0);
     return !!s && !!w.input && count(s.input) > count(w.input);
   }
@@ -382,17 +383,20 @@ class Session {
     this.rec.keeper = null; this.rec.lostDir = null; this.rec.lostWait = null;
   }
   // A dialog that is still open when the session ends is dismissed; its page is going away.
-  dismissAll() { for (let i = 0; i < 20 && this.keeper() && this.keeper().open(); i++) { try { this.answer(false); } catch (e) { if (!e.dialogOpened) return; } } }
+  dismissAll() { for (let i = 0; i < 20 && this.keeper() && this.keeper().open(); i++) { try { this.tell(this.answer(false)); } catch (e) { if (!e.dialogOpened) return; } } }
+  tell(note) { if (note && this.onNote) this.onNote(note); }
 
   close() {
     if (!this.rec.open) return false;
     this.dismissAll();
     if (this.alive()) {
+      try { this.keeper(); this.tell(this.salvage()); } catch (e) { this.gap(); } // what a killed watcher left
       let failed = null;
       try { this.harvest(); } catch (e) { failed = e; }
       this.unwatch();                               // it ends with the browser, and the reply is still to be read
       this.send(['close']);                         // whatever the log does, no browser is left running
-      if (this.rec.waiting) this.gap();             // the act that waited was never settled
+      const w = this.rec.waiting;                   // an act that was never settled
+      if (w) { this.gap(); if (w.act) this.tell('It is not known whether ' + w.act.cap + ' was done, so it is not recorded.'); }
       if (failed) { this.lost(); this.save(); throw failed; }
       this.reset();
     } else {

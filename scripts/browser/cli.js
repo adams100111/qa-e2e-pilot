@@ -308,6 +308,7 @@ async function main() {
     const b = bins[headed] = bins[headed] || binary(cfg, headed);
     s.bin = b.path; s.extraEnv = b.env;
     s.stdin = o.json === '-'; s.remember = (fn) => locked(run, fn);
+    s.onNote = (t) => process.stderr.write('[qa] ' + t + '\n');
     s.onSettled = (act, data) => settled(s, run, act, data);
     // Someone's own browser is used only when it is the project's first driver or was asked for.
     if (cfg.attach || (s.next || s.rec).attach) {

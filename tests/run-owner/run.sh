@@ -93,6 +93,11 @@ jr S1 A1 r3 verify; act S1 A1 c1; check "and the other one still moves on" "$(go
 fresh; W="$(cmd "$V")"; pre S1 A1 Bash "$W" >/dev/null; pre S1 A2 Bash "$W" >/dev/null; start S1 r1; start S1 r2; post S1 A1 Bash "$W" >/dev/null; post S1 A2 Bash "$W" >/dev/null
 OUT="$(act S1 A1 x)"; act S1 A2 y >/dev/null; check "when nobody can tell, a call is recorded in no run" "$(got r1)/$(got r2)" "/"; contains "and the caller is told" "$OUT" "not recorded"
 jr S1 A1 r1 report; jr S1 A2 r2 report; act S1 A1 a1; act S1 A2 b1; check "until each journals again" "$(got r1)/$(got r2)" "a1/b1"
+# --- a mark that stayed behind, because its command journaled nothing or was refused ---
+fresh; jr S1 "" r1 verify; act S1 "" a1; pre S1 "" Bash "$W" >/dev/null; pre S1 A2 Bash "$W" >/dev/null; start S1 r2; act S1 "" a2; act S1 "" a3; post S1 A2 Bash "$W" >/dev/null
+check "does not move the main conversation to a subagent's run" "$(got r1)/$(got r2)" "a1,a2,a3/"
+# --- a script of the project that journals inside ---
+fresh; jr S1 "" r1 verify; act S1 "" a1; start S1 r2; act S1 "" b1; check "moves a conversation that has no subagents" "$(got r1)/$(got r2)" "a1/b1"
 # --- back to a run that was reported ---
 fresh; jr S1 "" r1 verify; jr S1 "" r1 report; jr S1 "" r2 verify; act S1 "" b1; jr S1 "" r1 verify; act S1 "" a1; check "a run that is verified again after its report takes over" "$(got r1)/$(got r2)" "a1/b1"
 # --- a session that ends, and one that is only gone ---

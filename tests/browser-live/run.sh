@@ -78,6 +78,8 @@ check "and every answer, once" "$(jq '[.steps[]|select(.via=="dialogs")]|length'
 check "none of them is unrecorded" "$(node "$SK/driving-browser-qa/scripts/parse-session-log.js" "$L" | jq '[.[]|select(.code|startswith("unrecorded"))]|length')" "0"
 cp "$L" steps.before; b browser_click '{"target":"#c"}' >/dev/null; b browser_handle_dialog '{"accept":true}' >/dev/null; b browser_handle_dialog '{"accept":true}' >/dev/null; b session-log >/dev/null; check "an answer to no dialog is not logged as an act" "$(jq '[.steps[]|select(.via=="dialogs")]|length' "$L")" "$(( $(jq '[.steps[]|select(.via=="dialogs")]|length' steps.before) + 1 ))"
 b browser_click '{"target":"#c"}' >/dev/null; T0=$SECONDS; b browser_close '{}' >/dev/null; check "closing with a dialog open works at once" "$(( SECONDS - T0 < 20 ))" "1"; sleep 1
+b browser_navigate "{\"url\":\"$D#plain\"}" >/dev/null; b browser_click '{"target":"#c"}' >/dev/null
+kill_keeper; OUT="$(b browser_close '{}')"; contains "closing says what became of an act that waited" "$OUT" "not known whether browser_click"
 check "no watcher is left behind" "$(ls -d "${TMPDIR:-/tmp}"/qa-dialogs-* 2>/dev/null | wc -l | tr -d ' ')" "0"
 else
 b browser_navigate "{\"url\":\"$U/\"}" >/dev/null

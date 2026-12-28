@@ -78,7 +78,9 @@ owner_bind() {
     r="$(owner_read "$d/a-$1-${agent}")"
     [[ -z "$one" && -n "$r" ]] && grep -Fqx "$r" <<< "$runs" && one="$r"
     if [[ -z "$one" || "$one" == "?" ]]; then
-      cut -d' ' -f1 <<< "$added" >> "$d/q-$1"; owner_write "$d/a-$1-${agent}" "?"; return 0
+      cut -d' ' -f1 <<< "$added" >> "$d/q-$1"
+      [[ "${4:-}" != end && -n "$(owner_run_of "$d/a-$1-${agent}")" ]] && return 0   # a mark that stayed behind proves nothing
+      owner_write "$d/a-$1-${agent}" "?"; return 0
     fi
   else
     one="${added##*$'\n'}"; one="${one#* }"           # all its own: the run it journaled last
@@ -100,8 +102,12 @@ owner_resolve() {
   latest="$(owner_read "${QA_BASE}/latest")"
   owner_token "$sid" || { printf '%s' "$latest"; return 0; }
   if [[ -f "$d/s-${sid}" ]]; then
-    # its own; for a helper that has none, the run of the main conversation; else the session's last one
-    [[ "$agent" != main ]] && owner_token "$agent" && [[ "$(owner_read "$d/a-${sid}-${agent}")" == "?" ]] && return 3
+    # Without subagents the session's last run is the run, however it was journaled. With them: the caller's
+    # own; for a helper that has none, the run of the main conversation; else the session's last one.
+    local others=""
+    for f in "$d/a-${sid}-"* "$d/o-${sid}-"*; do [[ -f "$f" && "$f" != *"-${sid}-main" ]] && others=1; done
+    if [[ -z "$others" && "$agent" == main ]]; then owner_run_of "$d/s-${sid}"; return 0; fi
+    owner_token "$agent" && [[ "$(owner_read "$d/a-${sid}-${agent}")" == "?" ]] && return 3
     owner_token "$agent" && run="$(owner_run_of "$d/a-${sid}-${agent}")" || run=""
     [[ -z "$run" ]] && run="$(owner_run_of "$d/a-${sid}-main")"
     [[ -z "$run" ]] && run="$(owner_run_of "$d/s-${sid}")"
