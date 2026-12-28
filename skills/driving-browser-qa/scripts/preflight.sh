@@ -181,11 +181,13 @@ ping_driver() {
     esac
     return 0
   fi
-  # The same pattern as CDP_URL in scripts/browser/config.js. The value itself is never printed: it
+  # The same patterns as BARE_ENDPOINT and CDP_URL in scripts/browser/config.js. The value itself is never printed: it
   # can hold a password or a token, also in the path or the query.
   local url_re='^(https?|wss?)://([^[:space:]/?#@]*@)?([A-Za-z0-9._-]+|\[[0-9A-Fa-f:.]+\])(:[0-9]+)?(/[^[:space:]?#@]*)?([?#][^[:space:]]*)?$'
+  local bare_re='^([^[:space:]/?#@]*@)?([A-Za-z0-9._-]+|\[[0-9A-Fa-f:.]+\]):[0-9]+(/[^[:space:]?#@]*)?([?#][^[:space:]]*)?$'
+  if [[ "$endpoint" != -* && "$endpoint" =~ $bare_re ]]; then endpoint="http://$endpoint"; fi
   [[ "$endpoint" =~ $url_re ]] \
-    || abort "Driver [$label]: cdpEndpoint must be an http://, https://, ws:// or wss:// URL, with special characters in a password percent-encoded"
+    || abort "Driver [$label]: cdpEndpoint must be an http://, https://, ws:// or wss:// URL, or host:port, with special characters in a password percent-encoded"
   local scheme="${BASH_REMATCH[1]}" login="${BASH_REMATCH[2]}" host="${BASH_REMATCH[3]}${BASH_REMATCH[4]}"
   local base="${BASH_REMATCH[5]%/}" query="${BASH_REMATCH[6]%%#*}"
   endpoint="$scheme://$host"

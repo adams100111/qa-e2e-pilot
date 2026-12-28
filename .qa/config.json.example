@@ -6,10 +6,11 @@
     "storageState": ".qa/auth/storageState.json"
   },
   "browser": {
-    "_doc": "Which tool drives the browser. driver: both (default: agent-browser first, Playwright for what it cannot do) | agent-browser (never Playwright; such a criterion is recorded blocked) | playwright (Playwright MCP only). autoInstall: pre-flight installs what the chosen driver is missing; false prints the commands and stops. agentBrowserPath: a specific agent-browser to use; empty means PATH, then the kit's own copy. This setting wins over drivers[]. Without it, a config whose drivers[] were edited stays on Playwright.",
+    "_doc": "Which tool drives the browser. driver: both (default: agent-browser first, Playwright for what it cannot do) | agent-browser (never Playwright; such a criterion is recorded blocked) | playwright (Playwright MCP only). autoInstall: pre-flight installs what the chosen driver is missing; false prints the commands and stops. agentBrowserPath: a specific agent-browser to use; empty means PATH, then the kit's own copy. playwrightServer: for driver playwright, auto (default: use the official Claude plugin or a server found in the MCP settings, and install what is missing) | own (you start the MCP server yourself, for example claude --mcp-config in CI; nothing is installed and pre-flight never stops for it). This setting wins over drivers[]. Without it, a config whose drivers[] were edited stays on Playwright.",
     "driver": "both",
     "autoInstall": true,
-    "agentBrowserPath": ""
+    "agentBrowserPath": "",
+    "playwrightServer": "auto"
   },
   "drivers": [
     {

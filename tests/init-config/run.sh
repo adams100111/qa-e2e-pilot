@@ -404,7 +404,7 @@ printf '{"drivers":%s,"browser":{"driver":"both"}}' "$EDITED" > "$BR"
 bash "$GEN" --base-url http://localhost:3000 --out "$BR" >/dev/null 2>&1
 check "with an explicit driver, drivers[] is re-rendered as before" "$(jq -c '.drivers' "$BR")" '[{"id":"managed","server":"playwright","preset":"managed"}]'
 
-check "example documents browser" "$(jq -c '.browser | [.driver,.autoInstall,.agentBrowserPath,(._doc|length>0)]' "$EXAMPLE")" '["both",true,"",true]'
+check "example documents browser" "$(jq -c '.browser | [.driver,.autoInstall,.agentBrowserPath,.playwrightServer,(._doc|length>0)]' "$EXAMPLE")" '["both",true,"","auto",true]'
 
 echo "---"; echo "PASS=$PASS FAIL=$FAIL"
 [[ "$FAIL" -eq 0 ]]

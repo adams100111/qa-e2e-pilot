@@ -34,7 +34,7 @@ BOOT='{"id":"managed","server":"playwright","preset":"managed"}'
 check "no config file -> both, default" "$(r "$DS")" "both|default"
 check "no config file -> nothing to migrate, no notice" "$(r 'd.notice')" "null"
 check "result has exactly the agreed keys" "$(r 'Object.keys(d).sort().join(",")')" \
-  "agentBrowserPath,attach,autoInstall,cdpEndpoint,driver,notice,source"
+  "agentBrowserPath,attach,autoInstall,cdpEndpoint,driver,notice,playwrightServer,source"
 check "autoInstall defaults to true" "$(r 'd.autoInstall')" "true"
 check "agentBrowserPath defaults to empty" "$(r 'd.agentBrowserPath')" ""
 check "cdpEndpoint defaults to null" "$(r 'd.cdpEndpoint')" "null"
@@ -88,6 +88,24 @@ cfg '{"browser":{"autoInstall":"false"}}';  contains "non-boolean autoInstall th
 cfg '{"browser":{"agentBrowserPath":7}}';   contains "non-string agentBrowserPath throws" "$(r "$DS")" "THROWS: browser.agentBrowserPath"
 cfg '{ not json';                           contains "malformed config throws with the file" "$(r "$DS")" "config.json"
 
+# --- whose Playwright MCP server --------------------------------------------
+cfg '{"browser":{"driver":"playwright"}}'
+check "playwrightServer defaults to auto" "$(r 'd.playwrightServer')" "auto"
+cfg '{"browser":{"driver":"playwright","playwrightServer":"own"}}'
+check "playwrightServer own" "$(r 'd.playwrightServer')" "own"
+cfg '{"browser":{"playwrightServer":"mine"}}'
+contains "an unknown playwrightServer throws, listing the valid ones" "$(r "$DS")" 'THROWS: browser.playwrightServer "mine" is not valid; use one of: auto, own'
+for s in playwright playwright-qa mcp__plugin_playwright_playwright plugin:playwright:playwright; do
+  cfg "{\"drivers\":[{\"id\":\"x\",\"server\":\"$s\",\"preset\":\"managed\"}]}"
+  check "a first drivers[] entry on $s: auto" "$(r 'd.playwrightServer')" "auto"
+done
+cfg "{\"browser\":{\"driver\":\"playwright\"},\"drivers\":[{\"id\":\"x\",\"server\":\"stagehand\"},$BOOT]}"
+check "a first drivers[] entry on another server: own" "$(r 'd.playwrightServer')" "own"
+cfg "{\"browser\":{\"driver\":\"playwright\"},\"drivers\":[$BOOT,{\"id\":\"x\",\"server\":\"stagehand\"}]}"
+check "a later entry does not decide" "$(r 'd.playwrightServer')" "auto"
+cfg "{\"drivers\":[$BOOT]}"
+contains "the notice for Playwright users names the setting" "$(r 'd.notice')" "playwrightServer"
+
 # --- cdpEndpoint (kept in step with preflight.sh resolve_cdp_endpoint) -----
 cfg "{\"drivers\":[$BOOT,{\"id\":\"mine\",\"server\":\"c\",\"preset\":\"windows+wsl\",\"cdpEndpoint\":\"http://h:1\"}]}"
 check "cdpEndpoint: first entry with an explicit endpoint" "$(r 'd.cdpEndpoint')" "http://h:1"
@@ -101,7 +119,12 @@ for ok in 'https://h' 'ws://127.0.0.1:9222/devtools/browser/ab-1' 'wss://u:p%40s
   cfg "{\"drivers\":[{\"id\":\"m\",\"server\":\"c\",\"cdpEndpoint\":\"$ok\"}]}"
   check "cdpEndpoint: $ok is accepted" "$(r 'd.cdpEndpoint')" "$ok"
 done
-for bad in '-ohttp' '--proxy=http://s3cret' 'localhost:9222' 'file:///etc/s3cret' 'http://' 'http://u:s3cret' 'http://u:s3/cret@h' 'http://h/a b' ' http://h'; do
+# A bare host:port worked before the value was checked; it means http.
+for bare in 'localhost:9222' '[::1]:9222' '10.0.0.5:9222/a/b' 'u:p%40ss@h:9222?token=a'; do
+  cfg "{\"drivers\":[{\"id\":\"m\",\"server\":\"c\",\"cdpEndpoint\":\"$bare\"}]}"
+  check "cdpEndpoint: $bare is read as http" "$(r 'd.cdpEndpoint')" "http://$bare"
+done
+for bad in '-ohttp' '--proxy=http://s3cret' '-Kfile' '-Ks3cret:9222' 'localhost' 'u:s3cret' '::1:9222' 'file:///etc/s3cret' 'http://' 'http://u:s3cret' 'http://u:s3/cret@h' 'http://h/a b' ' http://h'; do
   cfg "{\"drivers\":[$BOOT,{\"id\":\"m\",\"server\":\"c\",\"cdpEndpoint\":\"$bad\"}]}"
   OUT="$(r 'd.cdpEndpoint' 2>&1)"
   contains "cdpEndpoint: $bad is refused" "$OUT" "drivers[1].cdpEndpoint must be"

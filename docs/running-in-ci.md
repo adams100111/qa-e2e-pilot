@@ -115,6 +115,15 @@ bash <plugin>/scripts/browser.sh driver     # prints the resolved driver
   commands and stops.
 - Set `QA_HARNESS` to `codex`, `pi` or `opencode` when the job runs one of them.
 - `browser.driver: "playwright"` uses the Playwright MCP server the harness is configured with.
+  When the job names that server only on the command line (`claude --mcp-config`), pre-flight cannot see
+  it. Say so, or pre-flight installs the official plugin, or stops when `autoInstall` is `false`:
+
+  ```json
+  "browser": { "driver": "playwright", "playwrightServer": "own" }
+  ```
+
+  On Claude Code the hooks gate and record only the official plugin's tools (`mcp__plugin_playwright_playwright__*`).
+  Calls through your own server are not recorded, so `qa-verify` has no independent evidence for them.
 - agent-browser runs write the toolstream and the action log themselves on every harness, so
   `qa-verify` has its evidence without `--save-session`.
 
