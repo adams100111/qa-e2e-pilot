@@ -101,7 +101,8 @@ One file per persona, `.qa/census/crawl/crawl-<personaId>.json` — exactly this
 Crawl personas **one at a time** (sequential, ADR-0003). For each persona:
 
 1. Load the persona's session the way `driving-browser-qa` does (its `auth` convention:
-   storageState or seeded-credential login). Never print a credential.
+   storageState or seeded-credential login). On agent-browser that is
+   `browser.sh open-session --state <file>` before the first navigate. Never print a credential.
 2. The **landing page** is wherever the app lands this role after login (or `baseUrl` when the
    session is pre-loaded). Record it as the first queue entry, depth 0.
 3. If no session can be established, write the persona's file with `visits: []` and
@@ -178,7 +179,8 @@ A dialog the crawl opened is **always** closed without its primary action:
 
 ### Step 5 — Write and hand off
 
-1. Write `.qa/census/crawl/crawl-<personaId>.json` per persona (shape above).
+1. Write `.qa/census/crawl/crawl-<personaId>.json` per persona (shape above). After the last persona close
+   the browser (`browser_close`).
 2. Validate each file parses (`python3 -c 'import json,sys; json.load(open(sys.argv[1]))' <file>`).
 3. **Run the stack adapter** to the canonical path `.qa/census/adapter.json`. Pick the adapter
    from the stack profile (`.qa/runs/<run-id>/stack-profile.json`, or `.qa/stack-profile.cache.json`
@@ -204,8 +206,9 @@ A dialog the crawl opened is **always** closed without its primary action:
   harmless" — a false `safe` is a destroyed record on someone's environment.
 - Never call `browser_type`, `browser_fill_form`, `browser_select_option` or `browser_file_upload`
   during a crawl. Never submit a form, including GET search forms.
-- `browser_evaluate` is used only to inject the three read-only scripts verbatim, each as the body
-  of a function (`() => { <file> }`; each script returns its result), and set
+- `browser_evaluate` is used only to inject the three read-only scripts verbatim (on agent-browser
+  `{"filename":"<path>"}`; on Playwright as the body of a function, `() => { <file> }`; each script
+  returns its result), and set
   `window.__qaCrawlOptions` in the JSON shape above; never to click, type or call `fetch`. The
   block hook allows each script only when it is the shipped file unchanged (whitespace aside);
   an edited copy, or a script with code added, is denied.

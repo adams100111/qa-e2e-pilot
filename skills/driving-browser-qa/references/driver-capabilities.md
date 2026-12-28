@@ -1,10 +1,83 @@
 # Driver capability map
 
-The skills call browser tools **by capability**, never by a hard-coded server name. This table maps each capability to the concrete tool on each supported driver, so a new browser MCP drops in as a config entry (see [extending-drivers.md](../../../docs/extending-drivers.md)). When a driver lacks a capability, the step that needs it **falls back or records `blocked`** — it never fakes a pass.
+The skills call browser tools **by capability**, never by a hard-coded server name. This file maps each capability to each driver and is the one place that describes how to work with agent-browser. A new driver is added as described in [extending-drivers.md](../../../docs/extending-drivers.md). When a driver lacks a capability, the step that needs it **falls back or records `blocked`**. It never fakes a pass.
+
+## Which driver this run uses
+
+`browser.driver` in `.qa/config.json` is `agent-browser`, `playwright` or `both` (the default). Pre-flight resolves it and prints the result; `browser.sh driver` prints it again. Use that driver for the whole run.
+
+| Setting | What does the work |
+|---|---|
+| `both` | agent-browser for everything. Only `browser_drop` with external files or data goes to Playwright, on the same page, inside the same command |
+| `agent-browser` | agent-browser only. A `browser_drop` row is `blocked`, naming the setting |
+| `playwright` | the Playwright MCP tools, called directly. `browser.sh` refuses capability calls with exit 4 |
+
+A project that edited its `drivers[]` and never set `browser.driver` stays on Playwright.
+
+## Working with agent-browser
+
+```bash
+B="<driving-browser-qa base directory>/../../scripts/browser.sh"
+bash "$B" browser_navigate '{"url":"https://app.example/list"}'
+bash "$B" browser_snapshot '{"target":"[role=dialog]"}'
+bash "$B" browser_click '{"target":"#save"}'
+```
+
+Capability and argument names are the same as the Playwright MCP tools. JSON can also come on stdin with `-` as the argument. The command runs the live gates (`block-hook.sh`) and records each act (`capture-hook.sh`) itself, on every harness.
+
+**Rules**
+
+- **Scope the snapshot.** `target` is a CSS selector of the region you are reading: the open dialog, the form, the table. Without it you get the whole page. Interactive-only, compact and observe snapshots are refused: they hide validation errors, details and totals.
+- **Act on what the snapshot shows.** `target` of an act is a snapshot ref (`@e12`) or a unique CSS selector. `browser_drop` and `browser_evaluate` take a CSS selector only.
+- **Never call `agent-browser` directly during a run.** Its acts would be missing from the record. The block-hook refuses it where the harness has hooks; the rule holds everywhere.
+- **Never `close --all`.** Other people's sessions run on the same machine. End the run with `browser.sh close-run`, which closes only this run's sessions.
+- **One session per run**, called `main`. `--lane <name>` on a call uses another session. Lanes are only for the ship profile's independent read-only rows and for race rows (see `fanning-out-criteria`). Exit 3 means no session slot is free: run those rows one at a time in the main session.
+- **Dialogs.** An open `alert`, `confirm`, `prompt` or `beforeunload` blocks every other call until `browser_handle_dialog`.
+- **First use can take minutes** (it may install the browser). Give the shell call a long timeout.
+
+**Load window.** `browser_navigate` waits for the page, reads its requests, records both and prints the failed ones. A separate `browser_network_requests` afterwards is allowed but not needed. On Playwright it is still required after every navigation.
+
+**Sign-in**
+
+| Need | Command |
+|---|---|
+| Start as a persona | `browser.sh open-session --state <storageState file>` before the first navigate. Same file format as Playwright |
+| Save a sign-in | `browser.sh save-state --out <file>` |
+| Let the person see the window (attended sign-in) | `browser.sh open-session --headed` |
+| Use the person's own open browser | `browser.sh open-session --attach`; it must be a CDP entry in `drivers[]` |
+
+`open-session` ends the lane's earlier session, so call `browser_network_requests` first and journal what it shows. The window size and color scheme belong to a session: set them again after its first navigate.
+
+**Payload files.** Do not retype a shipped script. Pass its path, and add `then` for code that runs after it:
+
+| Script | Call |
+|---|---|
+| `observe.js` | `{"filename":"<path>"}`, later rounds `{"function":"() => __qaObserve({ digestSelector: 'body', runUx: true })"}` |
+| `ux-detectors.js`, `crawl-safety.js`, `form-inventory.js` | `{"filename":"<path>"}` |
+| `overlay-stack.js` | `{"filename":"<path>","then":"window.__overlayStack.extractOverlayStack()"}` |
+| `click-by-text.js` | `{"filename":"<path>","then":"(\"Manage\")"}` |
+| `react-set-input.js` | `{"filename":"<path>","then":"(\"#area\")"}` |
+| `backend-probe.js` | `{"filename":"<path>","then":"return await probe({\"url\":\"/api/x\"});"}` |
+
+A payload that changes the page is refused, as on Playwright. The sanctioned write probe is admitted in the `backend-probe.js` form above, under its usual conditions (see `probing-apis-through-browser` Step 4). `filename` with `then` is for `browser.sh` only: on Playwright pass the script text and the call together in `function`.
+
+**Secrets.** Name an environment variable instead of the value: `{"target":"#password","textEnv":"QA_PASSWORD"}`, or `valueEnv` in a `browser_fill_form` field. Load the variable from the project's secret file or the harness environment; never write the value in the command. Password-like fields are also found by asking the page, and their values are masked in the record and the output.
+
+**Independent action log (Check 0).** It follows `humanInteraction.saveSession` (default `true`) on both drivers. On agent-browser, `browser.sh session-log` prints `{"path","count"}`. Note `count` before a criterion's act and pass it as `--session-from`; pass `path` as `--session-log`. Limit: with the log on, a command waits 30 seconds while a page dialog is open. The wait is fixed inside agent-browser 0.45.1. `saveSession: false` makes dialogs instant and Check 0 unavailable.
+
+**Exit codes**
+
+| Code | Meaning | Do |
+|---|---|---|
+| 0 | done | go on |
+| 1 | the act failed | read the message. "Session was lost": the act was **not** done and the page is open again, so repeat the criterion's steps |
+| 2 | refused by a rule or gate | do what the message says; never work around it |
+| 3 | no free session slot | run the row in the main session |
+| 4 | driver unavailable | relay the message; the criterion is `blocked` |
 
 ## Capability → tool, per driver
 
-| Capability (what a skill needs) | `playwright` / `playwright-cdp` | `stagehand` | `browser-use` |
+| Capability (what a skill needs) | `agent-browser` (through `browser.sh`) and `playwright` / `playwright-cdp` | `stagehand` | `browser-use` |
 |---|---|---|---|
 | navigate to URL | `browser_navigate` | `stagehand_navigate` | `navigate` / `go_to_url` |
 | navigate back | `browser_navigate_back` | act: "go back" | `go_back` |
@@ -16,7 +89,7 @@ The skills call browser tools **by capability**, never by a hard-coded server na
 | select option | `browser_select_option` | `stagehand_act` | `select_dropdown_option` |
 | hover | `browser_hover` | `stagehand_act` ("hover …") | — |
 | drag one element onto another | `browser_drag` | `stagehand_act` ("drag …") | — |
-| drop external data onto an element | `browser_drop` | — | — |
+| drop external data onto an element | `browser_drop` (agent-browser cannot; `both` sends it to Playwright) | — | — |
 | **run JS in page (`evaluate`)** | `browser_evaluate` | ⚠️ usually none | ⚠️ usually none |
 | upload file | `browser_file_upload` | `stagehand_act` | `upload_file` |
 | handle dialog | `browser_handle_dialog` | (auto) | (auto) |
@@ -26,7 +99,7 @@ The skills call browser tools **by capability**, never by a hard-coded server na
 | **read a network response body** | `browser_network_request` | ⚠️ usually none | ⚠️ usually none |
 | emulate color scheme (`prefers-color-scheme`, ship dark revisits) | `browser_emulate_media` | — | — |
 | screenshot | `browser_take_screenshot` | `screenshot` | `take_screenshot` |
-| separate sessions / tabs | `browser_tabs` (+ contexts) | per-instance | per-instance |
+| separate sessions / tabs | agent-browser: `--lane <name>`; Playwright: `browser_tabs` (+ contexts) | per-instance | per-instance |
 | close | `browser_close` | `close` | `close` |
 
 (Exact tool names vary by MCP version — confirm with the server's tool list; the point is to match by *capability*.)
@@ -43,7 +116,7 @@ The skills call browser tools **by capability**, never by a hard-coded server na
 
 ## Rule of thumb for driver selection
 
-- Use **Playwright/CDP** (managed or attended) for any criterion whose verdict depends on **baking, computed-logic reconciliation against the API, or probing** — i.e. most differentiated criteria. These need the diagnostic tier.
+- Use **agent-browser or Playwright** (managed or attended) for any criterion whose verdict depends on **baking, computed-logic reconciliation against the API, or probing** — i.e. most differentiated criteria. These need the diagnostic tier.
 - An **agentic driver** is fine for **drive-and-visually-verify** criteria, or as an extra driver on the narrow parallel `fanning-out-criteria` path for **read-only** checks.
 - If a configured driver lacks a capability a criterion needs: prefer the network tab fallback (if any), else record the affected step's criterion as **`blocked`** with the reason ("driver `<id>` lacks network-response-body capability"), not a pass.
-- Pre-flight (`scripts/preflight.sh`) detects cross-origin capability and pings each driver; it does **not** introspect per-tool capabilities — use this table to decide which driver a criterion belongs on.
+- Pre-flight (`scripts/preflight.sh`) resolves the browser driver, detects cross-origin capability and pings each configured driver; it does **not** introspect per-tool capabilities — use this table to decide which driver a criterion belongs on.

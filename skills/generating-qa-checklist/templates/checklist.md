@@ -94,7 +94,7 @@
      4. Computed-logic and downstream-cascade criteria.
      5. Business-rule and gate criteria.
      6. Cross-tenant criteria (sequential; second-tenant auth).
-     7. Race criteria (tagged race: true; fan out to second driver only).
+     7. Race criteria (tagged race: true; fan out to a second session only).
      8. Error / loading / edge-state criteria last (can run independently).
      9. Edge-case coverage set (0-value, negative, every-Nth, named/boundary, delete-reconcile,
         cross-role/tenant absence) per write-bearing surface — generating-qa-checklist Step 3.
