@@ -94,6 +94,21 @@ run_engine() {
   check "$E unknown config profile rejected" "$rc" "1"
   check "$E unknown config profile message" "$(printf '%s' "$err" | grep -c 'unknown profile: nightly')" "1"
 
+  # browser_block_carried: the user's browser block reaches the effective config unchanged, a
+  # run-config can replace it, and no profile invents one.
+  printf '%s' '{"baseUrl":"https://x.localhost","browser":{"driver":"playwright","autoInstall":false,"agentBrowserPath":"/opt/ab","_doc":"note"}}' > "$T/browser.json"
+  local pr
+  for pr in ship smoke full; do
+    out="$(QA_ENGINE=$E bash "$SH" resolve "$T/browser.json" --profile $pr)"
+    check "$E browser_block_carried $pr" "$(q "$out" 'd["browser"]')" '{"_doc":"note","agentBrowserPath":"/opt/ab","autoInstall":false,"driver":"playwright"}'
+    check "$E browser_block_carried $pr not a profile key" "$(q "$out" '[k for k in d["profileSources"] if k.startswith("browser")]')" '[]'
+    out="$(QA_ENGINE=$E bash "$SH" resolve "$FX/config-min.json" --profile $pr)"
+    check "$E browser_block_carried $pr adds none" "$(q "$out" '"browser" in d')" "false"
+  done
+  printf '%s' '{"browser":{"driver":"agent-browser"}}' > "$T/browser-rc.json"
+  out="$(QA_ENGINE=$E bash "$SH" resolve "$T/browser.json" --run-config "$T/browser-rc.json")"
+  check "$E browser_block_carried run-config wins" "$(q "$out" 'd["browser"]')" '{"driver":"agent-browser"}'
+
   # usage / input errors.
   QA_ENGINE=$E bash "$SH" >/dev/null 2>&1; check "$E no args -> exit 1" "$?" "1"
   QA_ENGINE=$E bash "$SH" resolve "$T/missing.json" >/dev/null 2>&1; check "$E missing config -> exit 1" "$?" "1"

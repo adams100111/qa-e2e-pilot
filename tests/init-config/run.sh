@@ -369,5 +369,42 @@ check "example findings._doc drops the jq/python3 regex claim" \
 check "example enforcement._doc KEEPS its jq/python3 claim (it is correct there)" \
   "$(get "$EXAMPLE" '(.enforcement._doc // "") | test("jq.s built-in regex")')"                        "true"
 
+# ---------------------------------------------------------------------------
+# The `browser` block: seeded when absent, preserved when present, and never
+# seeded over a project whose drivers[] were edited to use Playwright.
+# ---------------------------------------------------------------------------
+drv() { # <config file> -> driver|source, as the engine resolves it
+  QA_CONFIG="$1" QA_RUN_ID="" node -e 'const d=require(process.argv[1]).resolveDriver(process.argv[2],process.env);console.log(d.driver+"|"+d.source)' \
+    "$HERE/../../scripts/browser/config.js" "$WORK" 2>&1
+}
+BR="$WORK/c-browser.json"
+bash "$GEN" --base-url http://localhost:3000 --out "$BR" >/dev/null 2>&1
+check "fresh bootstrap seeds browser" "$(jq -c '.browser' "$BR")" '{"driver":"both","autoInstall":true,"agentBrowserPath":""}'
+check "fresh bootstrap resolves to both" "$(drv "$BR")" "both|config"
+jq '.browser = {driver:"playwright", autoInstall:false}' "$BR" > "$BR.h" && mv -f "$BR.h" "$BR"
+bash "$GEN" --base-url http://localhost:3000 --out "$BR" >/dev/null 2>&1
+check "an existing browser block survives a re-run unchanged" "$(jq -c '.browser' "$BR")" '{"driver":"playwright","autoInstall":false}'
+
+printf '%s' '{"drivers":[{"id":"managed","server":"playwright-qa","preset":"managed"}]}' > "$BR"
+bash "$GEN" --base-url http://localhost:3000 --out "$BR" >/dev/null 2>&1
+check "an old bootstrap config is seeded" "$(jq -r '.browser.driver' "$BR")" "both"
+
+EDITED='[{"id":"mine","server":"playwright-cdp","preset":"mac"}]'
+printf '{"drivers":%s}' "$EDITED" > "$BR"
+check "sanity: edited drivers mean Playwright" "$(drv "$BR")" "playwright|edited-drivers"
+MSG="$(bash "$GEN" --base-url http://localhost:3000 --out "$BR" 2>&1)"
+check "edited drivers, no browser key: browser is not seeded" "$(jq 'has("browser")' "$BR")" "false"
+check "edited drivers, no browser key: drivers are kept" "$(jq -c '.drivers' "$BR")" "$EDITED"
+check "edited drivers: still Playwright after a re-run" "$(drv "$BR")" "playwright|edited-drivers"
+check "and the script says so" "$([[ "$MSG" == *"browser.driver"* ]] && echo yes)" "yes"
+printf '{"drivers":%s,"browser":{"autoInstall":false}}' "$EDITED" > "$BR"
+bash "$GEN" --base-url http://localhost:3000 --out "$BR" >/dev/null 2>&1
+check "edited drivers, browser without a driver: still Playwright" "$(drv "$BR")" "playwright|edited-drivers"
+printf '{"drivers":%s,"browser":{"driver":"both"}}' "$EDITED" > "$BR"
+bash "$GEN" --base-url http://localhost:3000 --out "$BR" >/dev/null 2>&1
+check "with an explicit driver, drivers[] is re-rendered as before" "$(jq -c '.drivers' "$BR")" '[{"id":"managed","server":"playwright","preset":"managed"}]'
+
+check "example documents browser" "$(jq -c '.browser | [.driver,.autoInstall,.agentBrowserPath,(._doc|length>0)]' "$EXAMPLE")" '["both",true,"",true]'
+
 echo "---"; echo "PASS=$PASS FAIL=$FAIL"
 [[ "$FAIL" -eq 0 ]]
