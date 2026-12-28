@@ -17,16 +17,17 @@ A project that edited its `drivers[]` and never set `browser.driver` stays on Pl
 ## Working with agent-browser
 
 ```bash
-B="<driving-browser-qa base directory>/../../scripts/browser.sh"
-bash "$B" browser_navigate '{"url":"https://app.example/list"}'
-bash "$B" browser_snapshot '{"target":"[role=dialog]"}'
-bash "$B" browser_click '{"target":"#save"}'
+B="<driving-browser-qa base directory>/../../scripts/browser.sh"; RUN=<run-id>
+bash "$B" browser_navigate '{"url":"https://app.example/list"}' --run "$RUN"
+bash "$B" browser_snapshot '{"target":"[role=dialog]"}' --run "$RUN"
+bash "$B" browser_click '{"target":"#save"}' --run "$RUN"
 ```
 
 Capability and argument names are the same as the Playwright MCP tools; `browser_file_upload` also needs `target`, the file input. A single quote inside the JSON ends the shell argument: write `\"` in code and selectors. For text with an apostrophe send the JSON on stdin: `bash "$B" browser_type - <<'EOF'`. The command runs the live gates (`block-hook.sh`) and records each act (`capture-hook.sh`) itself, on every harness.
 
 **Rules**
 
+- **Give `--run <run-id>` on every call.** Another run can be under way in the same project, and without it a call can go to that run's browser.
 - **Scope the snapshot.** `target` is a CSS selector of the region you are reading: the open dialog, the form, the table. Without it you get the whole page. Interactive-only, compact and observe snapshots are refused: they hide validation errors, details and totals.
 - **Act on what the snapshot shows.** `target` of an act is a snapshot ref (`@e12`) or a unique CSS selector. `browser_drop` and `browser_evaluate` take a CSS selector only.
 - **Never call `agent-browser` directly during a run.** Its acts would be missing from the record. The block-hook refuses it where the harness has hooks; the rule holds everywhere.
@@ -67,7 +68,7 @@ A payload that changes the page is refused, as on Playwright. The sanctioned wri
 
 **Secrets.** Name an environment variable instead of the value: `{"target":"#password","textEnv":"QA_PASSWORD"}`, or `valueEnv` in a `browser_fill_form` field. A file that holds only the value works too: `textFile` / `valueFile`. Load the variable from the project's secret file or the harness environment; never write the value in the command. Password-like fields are also found by asking the page, and their values are masked in the record and the output. So are values of password-, token- and key-like names in addresses, request and response bodies and `browser.sh` shell commands; ordinary fields stay readable. A secret that was typed is remembered as a keyed fingerprint outside the project, and is masked in every command, output, journal line, evidence file and bug of the run, earlier ones included. Its mask is a row of signs such as `*#~^=+`, always the same for the same value, so a read-back of it can still be compared. Text passed through `-` is masked in the act and in shell commands, because nobody can tell where it came from; give ordinary text in the call itself when the record should show it.
 
-**Independent action log (Check 0).** It follows `humanInteraction.saveSession` (default `true`) on both drivers. On agent-browser, `browser.sh session-log` prints `{"path","count"}`. Note `count` before a criterion's act and pass it as `--session-from`; pass `path` as `--session-log`. Every act adds itself to the log. A lost session leaves a gap in the log, and a criterion that spans the gap does not pass Check 0. A page dialog is reported by the act that opened it; answer it with `browser_handle_dialog` before anything else. If the page opens another one, the answer reports that. The wait is fixed inside agent-browser 0.45.1. `saveSession: false` makes dialogs instant and Check 0 unavailable.
+**Independent action log (Check 0).** It follows `humanInteraction.saveSession` (default `true`) on both drivers. On agent-browser, `browser.sh session-log` prints `{"path","count"}`. Note `count` before a criterion's act and pass it as `--session-from`; pass `path` as `--session-log`. Every act adds itself to the log. A lost session leaves a gap in the log, and a criterion that spans the gap does not pass Check 0. A page dialog is reported by the act that opened it; answer it with `browser_handle_dialog` before anything else. If the page opens another one, the answer reports that.
 
 **Exit codes**
 

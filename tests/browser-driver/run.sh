@@ -301,6 +301,13 @@ b browser_navigate '{"url":"http://app.test/1"}' --lane x1 >/dev/null; echo 'bro
 check "and still closes the others" "$(jq -r 'length' "$FAKE_AB_DIR/sessions.json")" "0"; rm "$Z/browser-session-a0.json"
 fresh '{"browser":{"driver":"both"},"drivers":[{"id":"mine","cdpEndpoint":"http://localhost:9333"}]}'; echo '{}' > "$WORK/p/admin.json"
 b open-session --state admin.json >/dev/null; check "a saved sign-in is not silently ignored on a person's own browser" "$?" 2
+fresh; mkdir -p "$WORK/p/.qa/runs/r2"; b browser_navigate '{"url":"http://app.test/1"}' --run r1 >/dev/null; echo r2 > "$WORK/p/.qa/runs/latest"; b browser_navigate '{"url":"http://app.test/2"}' --run r2 >/dev/null
+b browser_click '{"target":"#mine"}' --run r1 >/dev/null; check "with --run a run acts in its own browser after another one started" "$(calls 'select(.cmd=="click").glob["--session"]' | grep -c 'qa-r1-')" "1"
+check "and in its own record" "$(TS | jq -r 'select(.tool|endswith("click")).args.target')" "#mine"; check "not in the other" "$(grep -c mine "$WORK/p/.qa/runs/r2/toolstream.jsonl")" "0"
+b browser_click '{"target":"#x"}' --run nope >/dev/null; check "an unknown run is refused" "$?" 2
+mkdir -p "$WORK/p/.qa/runs/.callers"; echo r1 > "$WORK/p/.qa/runs/.callers/s-S1"; ( export CLAUDE_CODE_SESSION_ID=S1; b browser_click '{"target":"#sess"}' >/dev/null ); check "without it, the session's own run is used" "$(TS | jq -r 'select(.tool|endswith("click")).args.target' | tail -1)" "#sess"
+echo r2 > "$WORK/p/.qa/runs/.callers/s-S2"; N="$(cat "$WORK/p/.qa/runs/r2/toolstream.jsonl" | wc -l)"; OUT="$(export CLAUDE_CODE_SESSION_ID=S3; b browser_navigate '{"url":"http://app.test/3"}')"; contains "a session without a run does not act in another session's" "$OUT" "belongs to another session"; check "nor write in its record" "$(cat "$WORK/p/.qa/runs/r2/toolstream.jsonl" | wc -l)" "$N"
+fresh '{"browser":{"driver":"both"},"drivers":[{"id":"mine","cdpEndpoint":"http://localhost:9333"}]}'
 touch "$FAKE_AB_DIR/tabgone"; b browser_navigate '{"url":"http://app.test/1"}' >/dev/null; check "an attached session whose tab is gone gets a new one" "$?" 0
 check "with the step log on and dialogs kept" "$(calls 'select(.cmd=="open")|[.glob["--capture"],.glob["--no-auto-dialog"]]|join(" ")' | tail -1)" "flow true"
 b close-run >/dev/null; echo '{"open":"net::ERR_CONNECTION_REFUSED"}' > "$FAKE_AB_DIR/fail.json"; b browser_navigate '{"url":"http://app.test/1"}' >/dev/null; check "a first page that cannot load is an error" "$?" 1; check "and leaves no session behind" "$(jq -r 'length' "$FAKE_AB_DIR/sessions.json")" "0"; rm "$FAKE_AB_DIR/fail.json"

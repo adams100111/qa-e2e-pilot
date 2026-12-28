@@ -93,7 +93,7 @@ TOOLSTREAM_SH="${SCRIPT_DIR}/toolstream.sh"
 # (scripts/session-log.js, shared with checkpoint.sh's capture canary).
 resolve_session_log() {
   local log
-  log="$(QA_BASE="$QA_BASE" node "${SCRIPT_DIR}/session-log.js" "$1" 2>/dev/null)" || return 1
+  log="$(QA_BASE="$QA_BASE" node "${SCRIPT_DIR}/session-log.js" "$1")" || return 1
   [[ -n "$log" ]] && echo "$log"
 }
 
@@ -121,7 +121,7 @@ main() {
 
   local events
   # only the calls that were made during this run
-  events="$(QA_BASE="$QA_BASE" node "${SCRIPT_DIR}/session-log.js" "$run_id" --events)" || die "session-preflight: could not convert ${session_log}"
+  events="$(QA_BASE="$QA_BASE" node "${SCRIPT_DIR}/session-log.js" "$run_id" --events 2>/dev/null)" || die "session-preflight: could not convert ${session_log}"
 
   local line n=0
   if [[ -n "$events" ]]; then

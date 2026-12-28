@@ -346,6 +346,10 @@ if not isinstance(ev, str) or len(ev) == 0:
       || echo "NOTE: could not mark the Playwright session logs for run '${run_id}'." >&2
   fi
 
+  local lib="${BASH_SOURCE[0]%/*}"; [[ "$lib" == "${BASH_SOURCE[0]}" ]] && lib="."; lib="${lib}/../../../scripts"
+  # shellcheck source=/dev/null
+  if [[ -n "${CLAUDE_CODE_SESSION_ID:-}" && -f "${lib}/run-owner.sh" ]]; then ( . "${lib}/run-owner.sh"; owner_session "$run_id" ) || true; fi
+
   local now
   now="$(ts)"
 

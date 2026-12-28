@@ -25,7 +25,7 @@ function parse(argv) {
   const o = { verb: argv[0] || '', json: undefined, flags: {} };
   for (let i = 1; i < argv.length; i++) {
     if (/^--(headed|attach)$/.test(argv[i])) o.flags[argv[i].slice(2)] = true;
-    else if (/^--(lane|state|out)$/.test(argv[i])) { if (argv[i + 1] === undefined) refuse(argv[i] + ' needs a value'); o.flags[argv[i].slice(2)] = argv[++i]; }
+    else if (/^--(lane|state|out|run)$/.test(argv[i])) { if (argv[i + 1] === undefined) refuse(argv[i] + ' needs a value'); o.flags[argv[i].slice(2)] = argv[++i]; }
     else if (o.json === undefined && !/^--/.test(argv[i])) o.json = argv[i];
     else if (o.verb in NEVER) continue;
     else refuse('unknown argument "' + argv[i] + '"');
@@ -33,9 +33,21 @@ function parse(argv) {
   return o;
 }
 
-function activeRun() {
-  let id = '';
-  try { id = fs.readFileSync('.qa/runs/latest', 'utf8').trim(); } catch (e) { /* no run */ }   // the hooks' own rule
+// The run this command is for: --run, else the run of this session, else the last one started. The rule of
+// scripts/run-owner.sh, except that a command cannot know which subagent calls it (block-hook.sh does).
+function activeRun(named) {
+  const base = '.qa/runs', read = (f) => { try { return fs.readFileSync(path.join(base, f), 'utf8').trim(); } catch (e) { return ''; } };
+  const sid = /^[A-Za-z0-9_][A-Za-z0-9_-]*$/.test(process.env.CLAUDE_CODE_SESSION_ID || '') ? process.env.CLAUDE_CODE_SESSION_ID : '';
+  let id = named || (sid && read('.callers/s-' + sid)) || '';
+  if (named && !/[\\/]|\.\.|^-|^\.+$/.test(named) && !fs.existsSync(path.join(base, named))) refuse('there is no run "' + named + '" in ' + base);
+  if (!id) {
+    id = read('latest');
+    let others = []; try { others = fs.readdirSync(path.join(base, '.callers')).filter((n) => /^s-[^.]+$/.test(n)); } catch (e) { /* none */ }
+    if (id && sid && others.some((n) => read('.callers/' + n) === id)) {
+      process.stderr.write('browser: run ' + id + ' belongs to another session, so this is not part of a run. For a run, add --run <run-id>.\n');
+      id = '';
+    }
+  }
   if (!id) return { id: 'no-run', dir: '.qa/browser' };       // e.g. an attended step outside a run
   if (/[\\/]|\.\.|^-|^\.+$/.test(id)) refuse('the run id "' + id + '" is not a simple name');
   return { id, dir: path.join('.qa/runs', id) };
@@ -65,8 +77,9 @@ function binary(cfg, headed) {
 
 // The hooks are always this kit's own, with their own settings: nothing in the caller's shell may
 // point them elsewhere or turn them off.
+let hookRun = '';
 function hook(name, event) {
-  const env = Object.assign({}, process.env, { CLAUDE_PLUGIN_ROOT: path.resolve(SCRIPTS, '..') });
+  const env = Object.assign({}, process.env, { CLAUDE_PLUGIN_ROOT: path.resolve(SCRIPTS, '..'), QA_HOOK_RUN: hookRun });
   for (const k of ['BASH_ENV', 'ENV', 'NODE_OPTIONS', 'QA_LOAD_WINDOW_STALE_MIN', 'QA_CAPTURE_RESPONSE_CAP']) delete env[k];
   return spawnSync('bash', [path.join(SCRIPTS, name)], { env, input: JSON.stringify(event), encoding: 'utf8', timeout: 60000, maxBuffer: 64 * 1024 * 1024 });
 }
@@ -253,7 +266,8 @@ async function main() {
   }
   // Larger calls cannot be passed to the checks and the recorder whole.
   if (JSON.stringify(args).replace(/[^\x20-\x7e]/g, 'uuuuuu').length > 100000) refuse('the arguments are over 100 KB, too large to check and record');
-  const run = activeRun(), log = stepLog(run), bins = {};
+  const run = activeRun(o.flags.run || process.env.QA_RUN_ID), log = stepLog(run), bins = {};
+  hookRun = run.id === 'no-run' ? '-' : run.id;      // '-': outside a run, so nothing is recorded
   const session = (l) => {
     const s = new Session({ dir: run.dir, runId: run.id, lane: l, bin: '', stepLog: log });
     if (o.verb === 'open-session') Object.assign(s.rec.open ? s.next = {} : s.rec, { headed: !!o.flags.headed, attach: !!o.flags.attach });

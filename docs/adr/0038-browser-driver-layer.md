@@ -65,13 +65,6 @@ The full table is in `skills/driving-browser-qa/references/driver-capabilities.m
 - Codex, Pi and opencode get live gates and a live toolstream on agent-browser, with no hook set up.
 - Check 0 works without extra setup on agent-browser: `browser.sh session-log`.
 - A navigation and the read of its load window are recorded together, so that read cannot be forgotten.
-- `browser.driver` is one more setting, and the pinned versions need care on each release.
-- The person needs Node 22 or newer for agent-browser. Without it, `playwright` still works.
-
-## Known limits, with evidence
-
-- **agent-browser cannot drop external data.** It has no command for it, and its `upload` accepts only
-  a file input. Playwright does it. Its drop event is synthetic (`isTrusted: false`), as before.
 - **A page dialog no longer costs 30 seconds a command.** With the action log on, agent-browser reads the
   page around every command, and a page that shows a dialog does not answer until a fixed 30 second limit.
   So `browser.sh` keeps a second connection to the same browser (`scripts/browser/dialogs.js`), which sees
@@ -81,6 +74,22 @@ The full table is in `skills/driving-browser-qa/references/driver-capabilities.m
   22, which agent-browser needs too; without it, or when it cannot connect, commands wait as before. In an
   attached browser it watches only the session's own tab and the pages that tab opens. Each answer is
   written to the action log as an act made by the kit (`via: "dialogs"`).
+- **Two runs at the same time stay apart.** A call belongs to the run of its caller, not to the run that was
+  started last (`scripts/run-owner.sh`). Claude Code's hooks get a session id, and an `agent_id` for a
+  subagent (measured); the shell knows the session id only. So the journal ties a session to its run, the
+  capture hook ties a subagent to the run its engine commands name, and `browser.sh --run <run-id>` says it
+  outright on every harness. A caller whose run is not known is recorded nowhere, never in another's run.
+- `browser.driver` is one more setting, and the pinned versions need care on each release.
+- The person needs Node 22 or newer for agent-browser. Without it, `playwright` still works.
+
+## Known limits, with evidence
+
+- **Two runs cannot share one Playwright server.** They would share one page, and its session log names
+  neither the caller nor a time of a call (measured on 0.0.88). On Claude Code a run that comes back to a
+  page which another run has taken is refused until `/qa-resume`. Elsewhere the calls made while two runs
+  took turns count for neither, and `session-preflight.sh` says so. On agent-browser each run has its own browser.
+- **agent-browser cannot drop external data.** It has no command for it, and its `upload` accepts only
+  a file input. Playwright does it. Its drop event is synthetic (`isTrusted: false`), as before.
 - **A raw `agent-browser` command is refused only where the harness runs a shell hook.** Today that is
   Claude Code. Elsewhere the rule is in the skill, and the act is missing from the record.
 - **The records are written by the agent's own process.** They show tampering, they do not prevent it.

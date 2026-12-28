@@ -1522,11 +1522,11 @@ check "CP7e: the third gets its own" "$(e_codes e3)" "three"
 check "CP7e: before its own first call a run has no capture" "$(cp_field "$CP7E_DIR" e2 channel)" "none"
 check "CP7e: a run with no journal from its start is not given a shared log" "$(cp_field "$CP7E_DIR" late channel)" "none"
 
-# --- CP7f: interleaved runs, and one whose journal is opened late, on the same log
+# --- CP7f: runs that are paused and resumed in turn (without a resume: tests/run-owner), and one whose journal is opened late, on the same log
 CP7F_DIR="$WORK/cp-pwmcp-mixed"; E_LOG="$CP7F_DIR/.playwright-mcp/session-1/session.md"; mkdir -p "${E_LOG%/*}"; E_DIR="$CP7E_DIR"; CP7E_DIR="$CP7F_DIR"
 ( cd "$CP7F_DIR" || exit 1; unset QA_SESSION_LOG QA_NETWORK_LOG; bash "$EMIT" phase f1 verify >/dev/null; e_call a1
   bash "$EMIT" phase f2 verify >/dev/null; bash "${SCRIPT%/*}/qa-resume.sh" f1 >/dev/null 2>&1; e_call a2; bash "$EMIT" phase f1 report >/dev/null
-  bash "$SCRIPT" f2 C1 pass >/dev/null 2>&1; e_call b1; bash "$EMIT" phase f1 verify >/dev/null; e_call a3
+  bash "${SCRIPT%/*}/qa-resume.sh" f2 >/dev/null 2>&1; bash "$SCRIPT" f2 C1 pass >/dev/null 2>&1; e_call b1; bash "${SCRIPT%/*}/qa-resume.sh" f1 >/dev/null 2>&1; e_call a3
   mkdir -p .qa/runs/f3; e_call c1; bash "$SCRIPT" f3 C1 pass >/dev/null 2>&1; e_call c2
   for R in f1 f2 f3; do bash "$SPF" $R >/dev/null 2>&1; done )
 check "CP7f: a resumed run gets every stretch of its own, and none that another run shared" "$(e_codes f1)" "a1,a2"

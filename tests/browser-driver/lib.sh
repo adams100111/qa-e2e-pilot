@@ -6,7 +6,7 @@ contains() { if [[ "$2" == *"$3"* ]]; then echo "ok   - $1"; PASS=$((PASS+1)); e
 not_contains() { if [[ "$2" != *"$3"* ]]; then echo "ok   - $1"; PASS=$((PASS+1)); else echo "FAIL - $1 (expected '${2:0:600}' NOT to contain '$3')"; FAIL=$((FAIL+1)); fi; }
 WORK="$(mktemp -d)"; trap 'rm -rf "$WORK"' EXIT
 export HOME="$WORK/home" FAKE_AB_DIR="$WORK/fake" QA_BROWSER_SETTLE_MS=0
-unset AGENT_BROWSER_SESSION QA_RUN_ID QA_BROWSER_LANE 2>/dev/null || true
+unset CLAUDE_CODE_SESSION_ID AGENT_BROWSER_SESSION QA_RUN_ID QA_BROWSER_LANE 2>/dev/null || true
 mkdir -p "$HOME" "$WORK/bin"; ln -s "$ROOT/tests/browser-driver/fake-agent-browser.js" "$WORK/bin/agent-browser"
 export QA_BROWSER_TEST=1 QA_BROWSER_BIN="$WORK/bin/agent-browser"
 

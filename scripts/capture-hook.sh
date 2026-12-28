@@ -2,7 +2,7 @@
 # capture-hook.sh — PostToolUse hook (Plan H2 Task 1, Layer 1: record).
 #
 # Reads the hook's stdin JSON ({tool_name, tool_input, tool_response, cwd,
-# session_id}), resolves the active run via .qa/runs/latest (Plan B), and
+# session_id, agent_id}), finds the run of the caller (scripts/run-owner.sh), and
 # appends a {tool, args, resultDigest, responseBody} event to
 # .qa/runs/<run>/toolstream.jsonl via toolstream.sh.
 #
@@ -91,6 +91,8 @@ has_jq() {
 has_py() { command -v python3 >/dev/null 2>&1; }
 
 warn() { echo "capture-hook: $*" >&2; }
+# shellcheck source=/dev/null
+. "${ROOT}/scripts/run-owner.sh" 2>/dev/null || { warn "run-owner.sh is missing, no-op"; exit 0; }
 
 # ---------------------------------------------------------------------------
 # Clock/time-travel advisory scan (Plan H3 Task 2, #7).
@@ -122,6 +124,11 @@ warn() { echo "capture-hook: $*" >&2; }
 # ---------------------------------------------------------------------------
 CLOCK_EVAL_PATTERN='setTestNow|sinon\.useFakeTimers|fakeTimers|Date\.now[[:space:]]*=|__defineGetter__.*Date|jest\.useFakeTimers|mockdate|timekeeper'
 CLOCK_ROUTE_PATTERN='/__clock|/test/clock|/_time|\?now=|&now=|x-mock-time'
+
+extract_json_object() { # extract_json_object <json> <field> -> the field's value as JSON
+  if has_jq; then jq -c --arg f "$2" '.[$f] // {}' <<< "$1" 2>/dev/null
+  elif has_py; then python3 -c 'import json,sys; print(json.dumps(json.loads(sys.stdin.read()).get(sys.argv[1]) or {}))' "$2" <<< "$1" 2>/dev/null; fi
+}
 
 extract_json_field() {
   # extract_json_field <json> <field> -> stdout: string value of <field>,
@@ -526,20 +533,30 @@ main() {
     warn "neither jq nor python3 available, no-op"; return 0
   fi
 
-  # --- resolve the active run (Plan B's .qa/runs/latest); absent/empty/
-  # invalid -> no-op. This is the hook's core "never write without a run"
-  # invariant. ---
-  [[ -f "${QA_BASE}/latest" ]] || { warn "no active run (.qa/runs/latest absent), no-op"; return 0; }
-  local run_id
-  run_id="$(tr -d '[:space:]' < "${QA_BASE}/latest" 2>/dev/null || true)"
-  [[ -z "$run_id" ]] && { warn "no active run (.qa/runs/latest empty), no-op"; return 0; }
-  case "$run_id" in
-    */*|*\\*|*..*|-*)
-      warn "invalid run-id in .qa/runs/latest ('${run_id}'), no-op"; return 0 ;;
-  esac
-  if [[ "$run_id" =~ ^\.+$ ]]; then
-    warn "invalid run-id in .qa/runs/latest ('${run_id}'), no-op"; return 0
+  # --- the run of whoever made this call (run-owner.sh; `latest` when no caller is known). browser.sh
+  # names it itself. None -> no-op. This is the hook's core "never write without a run" invariant. ---
+  local run_id="" sid="" agent="" owner_rc=0
+  sid="$(extract_json_field "$input" session_id)"; agent="$(extract_json_field "$input" agent_id)"
+  if [[ -n "${QA_HOOK_RUN:-}" ]]; then
+    run_id="$QA_HOOK_RUN"
+  else
+    case "$input" in *checkpoint.sh*|*journal*.sh*|*qa-resume.sh*|*browser.sh*)
+      owner_bind "$sid" "$agent" "$(extract_json_field "$(extract_json_object "$input" tool_input)" command)" ;;
+    esac
+    run_id="$(owner_resolve "$sid" "$agent")" || owner_rc=$?
   fi
+  if [[ "$owner_rc" -eq 3 ]]; then
+    warn "this call belongs to no known run, no-op"
+    case "$(extract_json_field "$input" tool_name)" in *browser_*)
+      if owner_token "$sid" && [[ ! -e "${QA_BASE}/.callers/n-${sid}" ]]; then
+        : > "${QA_BASE}/.callers/n-${sid}"
+        emit_context "This browser call was not recorded for any QA run: the current run belongs to another session or subagent. To go on with a run here, use /qa-resume <run-id>. A new run records from its first journal event."
+      fi ;;
+    esac
+    return 0
+  fi
+  [[ -z "$run_id" ]] && { warn "no active run (.qa/runs/latest absent or empty), no-op"; return 0; }
+  owner_run_id "$run_id" || { warn "invalid run-id ('${run_id}'), no-op"; return 0; }
 
   # --- load config (active .qa/config.json if bootstrapped, else the
   # plugin's shipped example's defaults); a missing/invalid config degrades
@@ -596,6 +613,7 @@ print("true" if v else "false")
   fi
   [[ -z "${tool_name:-}" ]] && { warn "stdin has no tool_name, no-op"; return 0; }
   [[ -z "${tool_input:-}" ]] && tool_input="{}"
+  [[ -z "${QA_HOOK_RUN:-}" && "$tool_name" == *__browser_* ]] && owner_page_used "$sid" "$run_id"
   [[ -z "${tool_response:-}" ]] && tool_response="null"
 
   # --- clock/time-travel advisory scan (Plan H3 Task 2, #7): classifies the

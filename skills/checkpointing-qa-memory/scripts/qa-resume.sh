@@ -233,9 +233,11 @@ main() {
   [[ -f "$journal_file" ]] \
     || die "qa-resume.sh: no journal found for run '${run_id}' (${journal_file}) — nothing to resume."
 
+  # shellcheck source=/dev/null
+  if [[ -n "${CLAUDE_CODE_SESSION_ID:-}" && -f "${SCRIPT_DIR}/../../../scripts/run-owner.sh" ]]; then ( . "${SCRIPT_DIR}/../../../scripts/run-owner.sh"; owner_session "$run_id"; owner_page_resumed "$run_id" ) || true; fi
   # From here on the browser works for this run again (scripts/session-log.js).
   if command -v node >/dev/null 2>&1; then
-    QA_BASE="$QA_BASE" node "${SCRIPT_DIR}/../../../scripts/session-log.js" "$run_id" --mark 2>/dev/null \
+    QA_BASE="$QA_BASE" node "${SCRIPT_DIR}/../../../scripts/session-log.js" "$run_id" --mark --resumed 2>/dev/null \
       || echo "NOTE: could not mark the Playwright session logs for run '${run_id}'." >&2
   fi
 
