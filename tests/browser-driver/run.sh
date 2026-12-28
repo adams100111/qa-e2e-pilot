@@ -260,6 +260,9 @@ jq -c '. + [{"method":"GET","url":"http://app.test/race","status":500,"resourceT
 b browser_network_requests '{}' >/dev/null; OUT="$(b browser_navigate '{"url":"http://app.test/2"}')"
 check "a failure that lands during a read is recorded later" "$(TS | jq -r 'select(.observed.network[0].status==500).observed.network[0].url' | head -1)" "http://app.test/race"
 contains "and shown when the page is left" "$OUT" "/race => [500]"
+fresh; b browser_navigate '{"url":"http://app.test/1"}' >/dev/null
+echo '[{"method":"GET","url":"http://app.test/a","status":200,"resourceType":"Fetch","requestId":"A"}]' > "$FAKE_AB_DIR/requests.json"; jq -c '. + [{"method":"GET","url":"http://app.test/gap","status":500,"resourceType":"Fetch","requestId":"B"}]' "$FAKE_AB_DIR/requests.json" > "$FAKE_AB_DIR/requests.next"
+b browser_navigate '{"url":"http://app.test/2"}' >/dev/null; contains "a failure that lands while the page is being left is recorded" "$(TS)" "app.test/gap"
 fresh; b browser_navigate '{"url":"http://app.test/1"}' >/dev/null; echo '[{"text":"boom-late","url":"http://app.test/a.js","line":3}]' > "$FAKE_AB_DIR/errors.json"
 b browser_navigate '{"url":"http://app.test/2"}' >/dev/null; contains "a late page error is recorded before the page is left" "$(TS)" "boom-late"
 
@@ -286,13 +289,17 @@ echo '[{"method":"POST","url":"http://app.test/login?token=tok999","status":200,
 echo '{"status":200,"postData":"{\"user\":\"ann\",\"password\":\"hunter2pw\"}","responseBody":"{\"access_token\":\"acc777\",\"name\":\"Ann\"}"}' > "$FAKE_AB_DIR/request-detail.json"
 OUT="$(b browser_network_requests '{"all":true}'; b browser_network_request '{"index":1}')"
 for x in hunter2pw acc777 tok999; do not_contains "secret stays out of requests: $x" "$OUT$(cat "$Z"/*.json*)" "$x"; done; contains "the rest of the body stays" "$OUT" '"name":"Ann"'
-b browser_navigate '{"url":"http://app.test/s?q=1&password=getpw1"}' >/dev/null; not_contains "nor in the session record" "$(cat "$Z"/browser-*.json)" "getpw1"
+echo '{"status":200,"responseBody":"{\"passengers\":3,\"passed\":12,\"compass\":\"N\",\"tokens_used\":40,\"tokenCount\":7,\"pin\":4711,\"accessToken\":\"at1\"}"}' > "$FAKE_AB_DIR/request-detail.json"
+OUT="$(b browser_network_request '{"index":1}')"; contains "ordinary fields with similar names are evidence and stay" "$OUT" '{"passengers":3,"passed":12,"compass":"N","tokens_used":40,"tokenCount":7,"pin":"<redacted>","accessToken":"<redacted>"}'
+b browser_navigate '{"url":"http://app.test/s?q=1&password=getpw1"}' >/dev/null; b session-log >/dev/null; not_contains "nor in the session record" "$(cat "$Z"/browser-*.json)" "getpw1"
 
 fresh; b browser_navigate '{"url":"http://app.test/1"}' >/dev/null
 for i in 1 2 3 4; do b browser_evaluate '{"function":"() => 1"}' >/dev/null & b browser_take_screenshot "{\"filename\":\"s$i.png\"}" >/dev/null & done; wait
 check "calls at the same time keep one correct record" "$(node "$ROOT/skills/driving-browser-qa/scripts/parse-session-log.js" "$WORK/p/$(b session-log | jq -r .path)" | jq '[.[]|select(.mutating)]|length')" "0"
 echo '{}' > "$FAKE_AB_DIR/sessions.json"; b browser_click '{"target":"#a"}' >/dev/null
 contains "a lost session leaves a gap in the step log" "$(node "$ROOT/skills/driving-browser-qa/scripts/parse-session-log.js" "$WORK/p/$(b session-log | jq -r .path)")" "has a gap"
+mkdir -p "$Z/.browser-lane-main.lock"; (exec true) & D=$!; wait $D; echo $D > "$Z/.browser-lane-main.lock/pid"
+for i in 1 2 3 4 5 6; do b browser_evaluate '{"function":"() => 2"}' >/dev/null || echo bad >> "$WORK/lockbad" & done; wait; check "a dead command's lock is taken over cleanly" "$([[ -e "$WORK/lockbad" ]] && echo bad; ls -a "$Z" | grep -c 'lock')" "0"
 mkdir -p "$WORK/p/sub"; OUT="$(cd "$WORK/p/sub" && bash "$B" browser_click '{"target":"#a"}' 2>&1)"; check "another directory is refused" "$?" 2; contains "and the right one named" "$OUT" "$WORK/p"
 b browser_navigate '{"url":"http://app.test/1"}' --lane x1 >/dev/null; echo 'broken' > "$Z/browser-session-a0.json"; b close-run >/dev/null; check "close-run reports a lane it could not close" "$?" 1
 check "and still closes the others" "$(jq -r 'length' "$FAKE_AB_DIR/sessions.json")" "0"; rm "$Z/browser-session-a0.json"

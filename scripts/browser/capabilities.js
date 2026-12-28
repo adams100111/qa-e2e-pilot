@@ -8,12 +8,12 @@ const fs = require('fs');
 const path = require('path');
 const vm = require('vm');
 const { DriverError } = require('./session.js');
+const { isSecret, maskUrl, maskBody } = require('./mask.js');
 
 const refuse = (m) => { throw new DriverError(m, 2); };
 const FALLBACK = new Set(['browser_drop']);
 const STATIC = new Set(['image', 'font', 'stylesheet', 'media', 'manifest', 'script']);
 const SECRET_HEADER = /^(cookie|set-cookie|authorization|proxy-authorization|x-api-key|x-auth-token|x-csrf-token|x-xsrf-token)$/i;
-const SECRET_FIELD = /pass(word|wd|code|phrase)?|secret|token|api.?key|credential|one-time-code|otp|\bpin\b|cvv|cvc|cc-(number|csc)/i;
 
 function str(v, name) { if (typeof v !== 'string' || v === '') refuse('"' + name + '" is required and must be text'); return v; }
 
@@ -41,7 +41,7 @@ function value(a, key) {
 const FIELD_ATTRS = ['type', 'name', 'id', 'autocomplete', 'aria-label', 'placeholder'];
 // A snapshot ref does not say what a field is, so ask the page before anything is recorded.
 function fieldIsSecret(s, sel) {
-  return s.batch(FIELD_ATTRS.map((n) => ['get', 'attr', sel, n])).some((r) => r.success && r.result && SECRET_FIELD.test(String(r.result.value || '')));
+  return s.batch(FIELD_ATTRS.map((n) => ['get', 'attr', sel, n])).some((r) => r.success && r.result && isSecret(r.result.value || ''));
 }
 
 function putText(s, verb, sel, v) {
@@ -64,32 +64,6 @@ function script(src, sel) {
 }
 
 const sleep = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
-
-// Values of password-like keys never leave this process: not in a URL, a request body or a reply.
-const SECRET_KEY = new RegExp(SECRET_FIELD.source + '|^(authorization|bearer|jwt|sid|session_?id|signature|sig)$', 'i');
-function maskPairs(text) {
-  return String(text).replace(/([?&;#]|^)([^=&?#\s"'{}]{1,64})=([^&\s"'#]*)/g, (m, sep, k, v) => {
-    let key = k; try { key = decodeURIComponent(k); } catch (e) { /* as written */ }
-    return v && SECRET_KEY.test(key) ? sep + k + '=<redacted>' : m;
-  });
-}
-const maskUrl = (u) => (/[?#]/.test(String(u)) ? maskPairs(u) : String(u));
-function maskBody(body) {
-  if (body === undefined || body === null) return '';
-  const walk = (v) => {
-    if (Array.isArray(v)) return v.map(walk);
-    if (!v || typeof v !== 'object') return v;
-    const o = {};
-    for (const k of Object.keys(v)) o[k] = SECRET_KEY.test(k) && v[k] !== null && typeof v[k] !== 'object' && typeof v[k] !== 'boolean' ? '<redacted>' : walk(v[k]);
-    return o;
-  };
-  if (typeof body !== 'string') return JSON.stringify(walk(body));
-  try { const v = JSON.parse(body); if (v && typeof v === 'object') return JSON.stringify(walk(v)); } catch (e) { /* not JSON */ }
-  // form data, multipart fields, or JSON that was cut off
-  return maskPairs(body)
-    .replace(/(name="([^"]+)"\r?\n(?:[^\r\n]+\r?\n)*\r?\n)([^\r\n]*)/g, (m, head, k) => (SECRET_KEY.test(k) ? head + '<redacted>' : m))
-    .replace(/("([^"\\]{1,64})"\s*:\s*")((?:[^"\\]|\\.)*)/g, (m, head, k) => (SECRET_KEY.test(k) ? head + '<redacted>' : m));
-}
 
 // A place in the request list. agent-browser keeps the newest 1,000 requests, so a position alone would
 // point past everything new once the list is full: the last request's own id is kept, and how many
@@ -161,7 +135,7 @@ const caps = {
   browser_navigate(s, a) {
     const url = str(a.url, 'url');
     if (!/^(https?:|about:|data:|file:)/i.test(url)) refuse('"url" must be a full address, such as http://localhost:3000/');
-    if (s.rec.open) s.rec.marks = { net: mark(requests(s)), console: count(s, 'console', 'messages'), errors: count(s, 'errors', 'errors') };
+    if (s.rec.open) s.rec.marks = { net: mark(s.leaving || requests(s)), console: count(s, 'console', 'messages'), errors: count(s, 'errors', 'errors') };
     s.rec.failSeen = []; s.rec.errSeen = 0;
     const r = s.open(url);
     s.rec.url = maskUrl(s.rec.url);
@@ -280,8 +254,8 @@ const caps = {
     const all = errs.concat(msgs);
     return all.length ? all.join('\n') : 'No console messages' + (a.all ? '' : ' since the last browser_navigate');
   },
-  browser_network_requests(s, a) {
-    const all = requests(s), from = a.all ? 0 : startOf(all, s.rec.marks.net);
+  browser_network_requests(s, a, list) {
+    const all = list || requests(s), from = a.all ? 0 : startOf(all, s.rec.marks.net);
     let re = null;
     if (a.filter) { try { re = new RegExp(a.filter); } catch (e) { refuse('"filter" is not a valid pattern'); } }
     const lines = [];

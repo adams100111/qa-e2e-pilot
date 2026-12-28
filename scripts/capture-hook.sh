@@ -611,16 +611,8 @@ print("true" if v else "false")
   # A shell call of scripts/browser.sh holds what was typed into the page. The act itself is recorded
   # with secrets removed, so here only the typed values are masked; the rest of the command is kept.
   if [[ "$tool_name" == "Bash" ]] && [[ "$tool_input" == *browser.sh* ]]; then
-    local typed=""
-    if has_jq; then
-      typed="$(printf '%s' "$tool_input" | jq -c '.command |= (tostring | gsub("(?<k>\\\\*\"(?:text|value|promptText)\\\\*\"\\s*:\\s*\\\\*\")(?:.|\\n)*?(?=\\\\*\"\\s*[,}\\]])"; .k + "<typed value>"))' 2>/dev/null)"
-    elif has_py; then
-      typed="$(printf '%s' "$tool_input" | python3 -c '
-import json, re, sys
-d = json.load(sys.stdin)
-d["command"] = re.sub(r"""(\\*"(?:text|value|promptText)\\*"\s*:\s*\\*")[\s\S]*?(?=\\*"\s*[,}\]])""", lambda m: m.group(1) + "<typed value>", str(d.get("command", "")))
-print(json.dumps(d, separators=(",", ":")))' 2>/dev/null)"
-    fi
+    local typed="" # browser.sh itself needs node, so it is there
+    typed="$(printf '%s' "$tool_input" | node "${ROOT}/scripts/browser/mask.js" 2>/dev/null)"
     [[ -n "$typed" ]] && tool_input="$typed" || tool_input='{"_captureHookNote":"masking failed; command withheld"}'
   fi
   # One command-line value has a size limit; past it nothing at all would be recorded.

@@ -402,8 +402,9 @@ for c in 'agent-browser --session x click "#a"' 'cd /x && agent-browser click @e
   ab_raw "$c"; check "raw agent-browser is denied: ${c:0:44}" "$RC" "2"
 done
 contains "the denial names the recorded command" "$OUT" "scripts/browser.sh"
+LONG="timeout$(printf ' -a 5%.0s' $(seq 400)) foo agent-browser"; S0=$SECONDS; ab_raw "$LONG"; check "a long odd command is read quickly" "$(( SECONDS - S0 < 5 ))" "1"
 ab_raw 'agent-browser click @e1' python3; check "raw agent-browser is denied on the python3 path" "$RC" "2"
-for c in 'agent-browser --version' 'agent-browser skills get core' 'agent-browser session list' 'grep -rn agent-browser docs' 'git commit -m "feat: agent-browser click"' "echo 'x; agent-browser click a'" 'ls node_modules/agent-browser/bin' 'bash scripts/browser.sh browser_click {}' $'cat <<EOF\nagent-browser click\nEOF' 'ls'; do
+for c in 'agent-browser --version' 'agent-browser skills get core' 'agent-browser session list' 'grep -rn agent-browser docs' 'git commit -m "feat: agent-browser click"' "echo 'x; agent-browser click a'" 'ls node_modules/agent-browser/bin' 'bash scripts/browser.sh browser_click {}' 'command -v agent-browser' 'if ! command -v agent-browser >/dev/null; then echo no; fi' 'export DRIVER=agent-browser' 'QA_DRIVER=agent-browser bash tests/x.sh' 'case $d in agent-browser) echo a;; esac' 'agent-browser get --help' $'cat <<EOF\nagent-browser click\nEOF' 'ls'; do
   ab_raw "$c"; check "not denied: ${c:0:44}" "$RC" "0"
 done
 rm "$AB/.qa/runs/r1/toolstream.jsonl"; echo '{}' > "$AB/.qa/runs/r1/run-manifest.json"

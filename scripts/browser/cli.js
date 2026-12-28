@@ -99,6 +99,20 @@ function locked(run, fn) {
 }
 function oneAtATime(run, lane, fn) { const release = hold(run, 'lane-' + lane, 180000); try { return fn(); } finally { release(); } }
 
+// Remove a lock whose holder is dead. One waiter at a time, and only when it is still that holder's:
+// otherwise a second waiter would delete the lock the first one has just taken.
+function takeOver(lock, pid) {
+  const turn = lock + '.takeover';
+  try { fs.mkdirSync(turn); } catch (e) {
+    try { if (Date.now() - fs.statSync(turn).mtimeMs > 10000) fs.rmdirSync(turn); } catch (x) { /* just released */ }
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 25); return;
+  }
+  try {
+    let now = 0; try { now = Number(fs.readFileSync(path.join(lock, 'pid'), 'utf8')); } catch (e) { /* none */ }
+    if (now === pid) fs.rmSync(lock, { recursive: true, force: true });
+  } finally { fs.rmdirSync(turn); }
+}
+
 function hold(run, name, ms) {
   fs.mkdirSync(run.dir, { recursive: true });
   const lock = path.join(run.dir, '.browser-' + name + '.lock'), until = Date.now() + ms;
@@ -109,7 +123,7 @@ function hold(run, name, ms) {
       try { age = Date.now() - fs.statSync(lock).mtimeMs; pid = Number(fs.readFileSync(path.join(lock, 'pid'), 'utf8')); } catch (x) { /* being created or removed */ }
       let gone = false;
       if (pid) { try { process.kill(pid, 0); } catch (x) { gone = x.code === 'ESRCH'; } } else gone = age > 10000;
-      if (gone) { fs.rmSync(lock, { recursive: true, force: true }); continue; }
+      if (gone) { takeOver(lock, pid); continue; }
       if (Date.now() > until) throw new DriverError('another browser command (process ' + pid + ') is still running in this session');
       Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 25);
     }
@@ -123,6 +137,7 @@ function hold(run, name, ms) {
 function navigate(s, args, run) {
   const left = recordLate(s, run);
   const text = caps.browser_navigate(s, args);
+  s.leaving = null;
   after(s, '');
   const seen = caps.browser_network_requests(s, {});
   const note = locked(run, () => { record(run, 'agent-browser', 'browser_navigate', args, text); return record(run, 'agent-browser', 'browser_network_requests', {}, seen); });
@@ -133,8 +148,11 @@ function navigate(s, args, run) {
 function recordLate(s, run) {
   if (!s.rec.open || s.rec.dialog) return '';
   const out = [];
-  if (unseenFailures(s, requests(s)).length) {
-    const text = caps.browser_network_requests(s, {});
+  // One list for the check, the record and the place where the next page begins: what arrives after it
+  // is shown with the next page instead of being lost between two reads.
+  s.leaving = requests(s);
+  if (unseenFailures(s, s.leaving).length) {
+    const text = caps.browser_network_requests(s, {}, s.leaving);
     locked(run, () => record(run, 'agent-browser', 'browser_network_requests', {}, text));
     out.push('Requests that failed on the page you left:\n' + text.split('\n').filter((l) => /=> \[(FAILED|[45]\d\d)\]/.test(l)).join('\n'));
   }

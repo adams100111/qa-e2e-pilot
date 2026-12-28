@@ -21,6 +21,10 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const { spawnSync } = require('child_process');
+const { maskPairs, maskUrl } = require('./mask.js');
+
+// The daemon's log names some commands differently.
+const LOGGED = { eval: 'evaluate', open: 'navigate' };
 
 class DriverError extends Error {
   constructor(message, exit) { super(message); this.exit = exit || 1; }
@@ -77,7 +81,7 @@ class Session {
     const argv = ['--session', this.rec.name, '--json'].concat(opts.launch || [], args);
     const r = spawnSync(this.bin, argv, { env: this.env(), encoding: 'utf8', input: opts.input === undefined ? '' : opts.input, timeout: opts.timeout || 90000, maxBuffer: 256 * 1024 * 1024 });
     if (r.error) {
-      if (r.error.code === 'ETIMEDOUT') this.rec.calls.push({ seq: null, verb: args[0], payload: opts.payload });
+      if (r.error.code === 'ETIMEDOUT') this.rec.calls.push({ seq: null, verb: LOGGED[args[0]] || args[0], payload: opts.payload });
       if (r.error.code === 'ETIMEDOUT') throw new DriverError('agent-browser did not answer "' + args[0] + '" in time. It may or may not have been done: read the page before doing it again');
       throw new DriverError('agent-browser could not be started (' + r.error.message + ')', 4);
     }
@@ -169,7 +173,7 @@ class Session {
           const i = this.rec.calls.findIndex((x) => x.seq === null && String(s.command).split(' ')[0] === x.verb);
           if (i >= 0) c = this.rec.calls.splice(i, 1)[0];
         }
-        const step = { command: s.command, url: s.url, ok: s.ok, ours: !!c };
+        const step = { command: maskPairs(s.command), url: maskUrl(s.url), ok: s.ok, ours: !!c };
         if (c && c.payload !== undefined) step.payload = c.payload;
         doc.steps.push(step);
       }
@@ -184,7 +188,7 @@ class Session {
   external(command, url) {
     if (!this.stepLog) return;
     const doc = this.harvest();
-    doc.steps.push({ command, url, ok: true, ours: true, via: 'playwright' });
+    doc.steps.push({ command, url: maskUrl(url), ok: true, ours: true, via: 'playwright' });
     fs.writeFileSync(this.logFile, JSON.stringify(doc, null, 1) + '\n');
   }
 
