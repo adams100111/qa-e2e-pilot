@@ -54,6 +54,13 @@ for skill_dir in "$REPO_ROOT"/skills/*/; do
   link_one "${skill_dir%/}" "$CLAUDE_DIR/skills/$name"
 done
 
+# Runtime scripts. A linked skill reaches them in this checkout; a copied one needs its own copy.
+if [ "$ACTION" = "install" ] && [ "$MODE" = "copy" ]; then
+  bash "$REPO_ROOT/scripts/copy-runtime.sh" "$CLAUDE_DIR"
+else
+  bash "$REPO_ROOT/scripts/copy-runtime.sh" "$CLAUDE_DIR" --remove   # nothing to do unless --copy was used before
+fi
+
 echo
 if [ "$ACTION" = "install" ]; then
   echo "Done. Restart Claude Code (or run /agents) to pick up the agent, /qa-run command, and skills."

@@ -6,10 +6,18 @@
 > The guaranteed, tested tier is the automatic `--save-session` → toolstream → `qa-verify` floor
 > described below, which needs no hook at all.
 
+## On agent-browser you already have the live gates
+
+With `browser.driver` `both` (the default) or `agent-browser`, every browser act goes through
+`scripts/browser.sh`. It runs `block-hook.sh` before the act and `capture-hook.sh` after it, so a
+mutating evaluate is refused and the toolstream is written as the run happens, with no hook set up.
+Two things still need a hook on Codex: refusing a raw `agent-browser` command typed in the shell,
+and recording other shell commands. Everything below is about the Playwright driver.
+
 ## The automatic floor (read this first — hooks are optional)
 
 Every harness's bundled Playwright MCP server (`playwright-qa`, pinned to
-`@playwright/mcp@0.0.79`, see `harnesses/codex/mcp.snippet`) runs with `--save-session`.
+`@playwright/mcp@0.0.88`, see `harnesses/codex/mcp.snippet`) runs with `--save-session`.
 `scripts/session-preflight.sh` derives `.qa/runs/<run>/toolstream.jsonl` from that session log
 before `qa-verify` runs, so `qa-verify` binds provenance at **high confidence** with **no live
 hook required**. The live hooks documented below are optional hardening that add real-time

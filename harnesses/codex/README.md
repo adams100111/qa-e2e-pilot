@@ -9,7 +9,7 @@ low-confidence passes unreviewed` and the recorded verdicts stand.
 
 ## Prerequisites
 
-- `node`/`npx` on PATH (runs `@playwright/mcp` via `npx -y`).
+- `node` 22 or newer and `npx` on PATH. They run agent-browser and `@playwright/mcp`.
 - `python3` (3.11+ recommended — `checkpoint.sh`/`preflight.sh` fall back to it when `jq` is
   absent; the accuracy-harness scorer and CI gate use `tomllib`).
 - A Codex CLI that supports project-local `.codex/agents/*.toml`, `.codex/prompts/*.md`, and a
@@ -26,19 +26,32 @@ bash harnesses/codex/install-codex.sh <path-to-your-project>
 This builds `dist/codex/` (via `scripts/build-adapter.sh codex`) and copies:
 
 - skills → `<project>/.agents/skills/`
+- the runtime scripts the skills call → `<project>/.agents/scripts/`, with
+  `adapters/census/`, `harness-profiles.json` and `.qa/config.json.example` beside them. A file of
+  yours with the same name is kept as `<name>.bak-qa-e2e-pilot`
 - the plugin's grounding files, `CONTEXT.md` and `docs/adr/`, → `<project>/.agents/` (alongside
   the skills, not the project's own root — the persona instructs the agent to read these, but
   the reference is unanchored, so see "Manual accuracy run" below)
 - the agent manifest → `<project>/.codex/agents/qa-e2e-pilot.toml`
-- the `/qa-run`, `/qa-roles`, and `/qa-resume` prompts → `<project>/.codex/prompts/`
+- the `/qa-run`, `/qa-roles`, `/qa-resume` and `/qa-dashboard` prompts → `<project>/.codex/prompts/`
 
 It then prints the `mcp_servers.playwright-qa` fragment (from `harnesses/codex/mcp.snippet`) —
 **add that block to `<project>/.codex/config.toml` yourself**. The installer never writes to
 `~/.codex/config.toml` or any other global Codex config; the `playwright-qa` server is
-project-local, uniquely keyed, and pinned to `@playwright/mcp@0.0.79` (the version
+project-local, uniquely keyed, and pinned to `@playwright/mcp@0.0.88` (the version
 `parse-session-log.js` and the accuracy-harness scorer expect). A pre-existing global or
 `@latest`-pinned `playwright` server in your own config is fine to keep for other work — it is
 simply not the server this gate reads session logs from.
+
+## The browser
+
+The agent uses agent-browser by default (`browser.driver: "both"`), through
+`.agents/scripts/browser.sh` in the shell. That command runs the live gates and writes the run's
+record itself, so Codex needs no hooks for it. The `playwright-qa` server is used when
+`browser.driver` is `playwright`. Its `--browser chromium` makes it use Playwright's own browser, so
+Google Chrome is not needed; pre-flight installs that browser when it is missing. The shell needs
+network access to the app under test, and to npm on first use. See
+[ADR-0038](../../docs/adr/0038-browser-driver-layer.md).
 
 ## Sandbox / git handoff
 

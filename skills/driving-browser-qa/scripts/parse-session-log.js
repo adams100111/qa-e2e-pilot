@@ -2,7 +2,8 @@
 /*
  * parse-session-log.js — read a Playwright MCP `--save-session` session.md and
  * emit the ordered calls as classified JSON `[{class, mutating, code}]`.
- * Dependency-free. VERIFIED against the REAL saved file (@playwright/mcp@0.0.79):
+ * Dependency-free. VERIFIED against the REAL saved file (@playwright/mcp@0.0.79;
+ * 0.0.88 still writes the same sections, read from its source):
  * each executed step is a section "### Tool call: <name>" whose "- Result"
  * fenced-json block carries the generated Playwright code in a `code` field
  * (e.g. {"code":"await page.locator('#add').click();", ...}) — NOT MCP tool
