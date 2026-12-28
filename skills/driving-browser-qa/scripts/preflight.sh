@@ -99,7 +99,8 @@ find_browser_dir() {
   return 1
 }
 
-# Prints "<kind>\t<text>" lines: driver | info | warn | abort. QA_CONFIG is passed on because
+# Prints "<kind>\t<text>" lines: driver | info | warn | abort, then "done". Its exit status is lost in
+# the process substitution below, so a missing "done" is how a killed node shows. QA_CONFIG is passed on because
 # .qa/runs/latest may still name the previous run at this point.
 resolve_and_ensure_driver() {
   QA_CONFIG="$CONFIG_FILE" node -e '
@@ -126,6 +127,7 @@ resolve_and_ensure_driver() {
     } catch (err) {
       say("abort", err.message);
     }
+    say("done", "");
   ' "$1"
 }
 
@@ -134,17 +136,18 @@ if ! command -v node &>/dev/null; then
 elif ! BROWSER_DIR="$(find_browser_dir)"; then
   warn "scripts/browser not found beside this skill — the browser driver was not resolved or checked"
 else
-  DRIVER_ERROR=""
+  DRIVER_ERROR=""; DRIVER_CHECKED=0
   while IFS=$'\t' read -r kind text; do
     case "$kind" in
       driver) DRIVER="$text" ;;
       info)   info "$text" ;;
       warn)   warn "$text" ;;
+      done)   DRIVER_CHECKED=1 ;;
       abort)  DRIVER_ERROR="${DRIVER_ERROR:+$DRIVER_ERROR$'\n'}$text" ;;
     esac
   done < <(resolve_and_ensure_driver "$BROWSER_DIR")
   [[ -z "$DRIVER_ERROR" ]] || abort "$DRIVER_ERROR"
-  [[ "$DRIVER" != "unknown" ]] || warn "The browser driver could not be resolved (node failed) — it was not checked"
+  [[ "$DRIVER_CHECKED" -eq 1 ]] || abort "The browser driver check did not finish (node stopped early) — run pre-flight again"
 fi
 
 # ── 5b. Driver enumeration and ping ──────────────────────────────────────────

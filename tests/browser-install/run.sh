@@ -11,13 +11,17 @@ PASS=0; FAIL=0
 check() { if [[ "$2" == "$3" ]]; then echo "ok   - $1"; PASS=$((PASS+1)); else echo "FAIL - $1 (got '$2' want '$3')"; FAIL=$((FAIL+1)); fi; }
 contains() { if [[ "$2" == *"$3"* ]]; then echo "ok   - $1"; PASS=$((PASS+1)); else echo "FAIL - $1 (got '$2', expected it to contain '$3')"; FAIL=$((FAIL+1)); fi; }
 not_contains() { if [[ "$2" != *"$3"* ]]; then echo "ok   - $1"; PASS=$((PASS+1)); else echo "FAIL - $1 (got '$2', expected it NOT to contain '$3')"; FAIL=$((FAIL+1)); fi; }
+# fails <name> <ensure result> <text>: ok must be false, and the message must contain the text.
+fails() { check "$1: ok is false" "$(get "$2" 'd.ok')" "false"; contains "$1: message" "$(get "$2" 'd.message')" "$3"; }
 command -v node >/dev/null 2>&1 || { echo "ERROR: browser-install: node is required" >&2; exit 1; }
 WORK="$(mktemp -d)"; trap 'rm -rf "$WORK"' EXIT
+
+PW_VERSION="1.67.0-alpha-2026-12-17" # what @playwright/mcp@0.0.88 depends on
 
 # The private PATH: the few real tools the fakes need, linked one by one, because the real npm
 # and npx live beside node.
 TOOLS="$WORK/tools"; mkdir -p "$TOOLS"
-for t in node bash sh env cat mkdir chmod cp sleep dirname touch rm; do ln -s "$(command -v "$t")" "$TOOLS/$t"; done
+for t in node bash sh env cat mkdir chmod cp sleep dirname touch rm ps; do ln -s "$(command -v "$t")" "$TOOLS/$t"; done
 PLAT="$(node -p 'process.platform')"; ARCH="$(node -p 'process.arch')"
 NATIVE_PKG="$(node -e 'const l=process.platform==="linux"?(process.report.getReport().header.glibcVersionRuntime?"-gnu":"-musl"):"";console.log(`cli-${process.platform}-${process.arch}${l}`)')"
 
@@ -28,6 +32,7 @@ fake_ab() { # <file> <version> <needs>
   cat > "$1" <<AB
 #!/usr/bin/env bash
 if [ "\$1" = --version ]; then echo "agent-browser $2"; exit 0; fi
+echo "conf=\$(cat "\${AGENT_BROWSER_CONFIG:-/nonexistent}" 2>/dev/null) cdp=\${AGENT_BROWSER_CDP:-}\${AGENT_BROWSER_AUTO_CONNECT:-}\${AGENT_BROWSER_PROVIDER:-}" >> "\$CASE/conf"
 echo "ab[$2] ns=\${AGENT_BROWSER_NAMESPACE:-} exe=\${AGENT_BROWSER_EXECUTABLE_PATH:-} args=\${AGENT_BROWSER_ARGS:-} :: \$*" >> "\$LOG"
 case " \$* " in *" close "*) exit 0 ;; esac
 needs="$3"
@@ -49,6 +54,7 @@ new_case() {
   cat > "$BIN/npm" <<'NPM'
 #!/usr/bin/env bash
 echo "npm cwd=$PWD :: $*" >> "$LOG"
+[ -z "${FAKE_NPM_LATE:-}" ] || ( sleep 1; echo late > "$CASE/late" ) &
 [ -z "${FAKE_NPM_SLEEP:-}" ] || sleep "$FAKE_NPM_SLEEP"
 [ -z "${FAKE_NPM_FAIL:-}" ] || { echo "npm error code E404 no such package" >&2; exit 1; }
 prefix=""; prev=""
@@ -66,7 +72,7 @@ case "$*" in
     mkdir -p "$prefix/node_modules/playwright-core"; echo '{}' > "$prefix/node_modules/playwright-core/package.json"
     mkdir -p "$prefix/node_modules/@playwright/mcp"
     echo '{"name":"@playwright/mcp","version":"0.0.88"}' > "$prefix/node_modules/@playwright/mcp/package.json"
-    echo '//' > "$prefix/node_modules/@playwright/mcp/cli.js" ;;
+    echo 'require("playwright-core/package.json"); console.log("Version 0.0.88")' > "$prefix/node_modules/@playwright/mcp/cli.js" ;;
 esac
 NPM
   cat > "$BIN/npx" <<'NPX'
@@ -75,7 +81,7 @@ echo "npx :: $*" >> "$LOG"
 [ -z "${FAKE_NPX_FAIL:-}" ] || { echo "Error: getaddrinfo ENOTFOUND cdn.playwright.dev" >&2; exit 1; }
 cache="$HOME/.cache/ms-playwright"
 case "$*" in
-  *--dry-run*) echo "  Install location:    $cache/chromium-1300"; exit 0 ;;
+  *--dry-run*) [ -d "$QA_BROWSER_HOME/.install.lock" ] && echo locked > "$CASE/dry"; echo "  Install location:    $cache/chromium-1300"; exit 0 ;;
   *install-browser*) mkdir -p "$cache/chromium-1300"; touch "$cache/chromium-1300/INSTALLATION_COMPLETE" ;;
   *"install --only-shell chromium"*) d="$cache/chromium_headless_shell-1300"; mkdir -p "$d/chrome-headless-shell-linux64"
     touch "$d/INSTALLATION_COMPLETE"; echo '#!/bin/sh' > "$d/chrome-headless-shell-linux64/chrome-headless-shell"; chmod +x "$d/chrome-headless-shell-linux64/chrome-headless-shell" ;;
@@ -111,7 +117,7 @@ CL
 js() {
   local expr="$1" over="${2:-{\}}"; shift; [ $# -gt 0 ] && shift
   ( cd "$C/proj" && env -i PATH="$BIN:$TOOLS" HOME="$C/home" LOG="$LOG" CASE="$C" NATIVE_PKG="$NATIVE_PKG" \
-    QA_BROWSER_HOME="$KIT" QA_BROWSER_TEST=1 QA_BROWSER_SYSROOT="$C/sys" "$@" node -e '
+    QA_BROWSER_HOME="$KIT" TMPDIR="$C" QA_BROWSER_TEST=1 QA_BROWSER_SYSROOT="$C/sys" "$@" node -e '
     const m = require(process.argv[1]); const env = process.env;
     const cfg = Object.assign({ driver: "both", source: "config", notice: null, autoInstall: true,
       agentBrowserPath: "", cdpEndpoint: null }, JSON.parse(process.argv[2]));
@@ -149,7 +155,8 @@ check "an installed Chrome is the last choice" "$(js '[m.findChromium(env,{}).pa
 check "an installed Chrome can be headed" "$(js 'm.findChromium(env,{headed:true}).path')" "$BIN/google-chrome"
 
 # === findAgentBrowser =======================================================
-new_case
+own_kit() { mkdir -p "$KIT"; : > "$KIT/.qa-e2e-pilot-kit"; }
+new_case; own_kit
 check "findAgentBrowser: nothing -> null" "$(js 'm.findAgentBrowser(cfg,env)')" "null"
 fake_ab "$(KIT_AB)" 0.45.1 browser; shell_at "$C/home/.cache/ms-playwright" 1260
 OUT="$(js 'm.findAgentBrowser(cfg,env)')"
@@ -185,7 +192,7 @@ check "fresh machine: driver" "$(get "$OUT" 'd.driver')" "both"
 contains "npm: pinned, no scripts, into the kit dir" "$(log)" "npm cwd=$KIT :: install --ignore-scripts"
 contains "npm: prefix and version" "$(log)" "--prefix $KIT agent-browser@0.45.1"
 contains "npm: optional packages are asked for (they hold the binary)" "$(log)" "--include=optional"
-contains "browser: exact Playwright command" "$(log)" "npx :: --yes playwright install --only-shell chromium"
+contains "browser: exact Playwright command" "$(log)" "npx :: --yes playwright@$PW_VERSION install --only-shell chromium"
 contains "the kit copy was started once to prove it works" "$(log)" "exe=$C/home/.cache/ms-playwright/chromium_headless_shell-1300/"
 contains "the proof runs in its own namespace" "$(log)" "ns=qa-e2e-pilot-check"
 contains "and its session is closed" "$(log)" " close"
@@ -202,7 +209,7 @@ js 'm.ensure(cfg,env,{})' >/dev/null
 check "a present browser is reused" "$(log | grep -c '^npx')" "0"
 new_case; shell_at "$C/home/.cache/ms-playwright" 1260
 OUT="$(js 'm.ensure(cfg,env,{headed:true})')"
-contains "headed: full chromium is installed" "$(log)" "npx :: --yes playwright install chromium"
+contains "headed: full chromium is installed" "$(log)" "npx :: --yes playwright@$PW_VERSION install chromium"
 check "headed: ok" "$(get "$OUT" 'd.ok')" "true"
 
 new_case; fake_ab "$BIN/agent-browser" 0.45.1 ""
@@ -229,7 +236,7 @@ contains "and names the setting" "$(get "$OUT" 'd.message')" "browser.agentBrows
 new_case; OUT="$(js 'm.ensure(cfg,env,{})' '{"autoInstall":false}')"
 check "autoInstall:false: not ok, nothing run" "$(get "$OUT" 'd.ok')$(log | wc -l | tr -d ' ')" "false0"
 contains "autoInstall:false: npm command given" "$(get "$OUT" 'd.commands.join("\n")')" "agent-browser@0.45.1"
-contains "autoInstall:false: browser command given" "$(get "$OUT" 'd.commands.join("\n")')" "npx --yes playwright install --only-shell chromium"
+contains "autoInstall:false: browser command given" "$(get "$OUT" 'd.commands.join("\n")')" "npx --yes playwright@$PW_VERSION install --only-shell chromium"
 check "autoInstall:false: missing listed" "$(get "$OUT" 'd.missing.join()')" "agent-browser,chromium"
 
 new_case; OUT="$(js 'm.ensure(cfg,env,{})' '{}' FAKE_NPM_FAIL=1)"
@@ -241,17 +248,55 @@ new_case; OUT="$(js 'm.ensure(cfg,env,{})' '{}' FAKE_NPM_NO_NATIVE=1)"
 check "npm succeeded without the binary: not ok" "$(get "$OUT" 'd.ok')" "false"
 contains "and says the binary is missing" "$(get "$OUT" 'd.message')" "native binary"
 new_case; OUT="$(js 'm.ensure(cfg,env,{})' '{}' FAKE_NPX_FAIL=1)"
-contains "browser download failure: its error is shown" "$(get "$OUT" 'd.ok+d.message')" "ENOTFOUND"
+fails "browser download failure" "$OUT" "ENOTFOUND"
 new_case; OUT="$(js 'm.ensure(cfg,env,{})' '{}' FAKE_NPM_SLEEP=5 QA_BROWSER_INSTALL_TIMEOUT_MS=300)"
-contains "a hung install is stopped" "$(get "$OUT" 'd.ok+d.message')" "timed out"
+fails "a hung install is stopped" "$OUT" "timed out"
 new_case; OUT="$(js 'm.ensure(cfg,env,{})' '{}' QA_BROWSER_NODE_VERSION=20.11.0)"
-contains "Node 20: says Node 22 is needed" "$(get "$OUT" 'd.ok+d.message')" "Node 22"
+fails "Node 20: says Node 22 is needed" "$OUT" "Node 22"
 contains "Node 20: and names the running version" "$(get "$OUT" 'd.message')" "20.11.0"
 check "Node 20: npm was not run" "$(log | grep -c '^npm')" "0"
 new_case; rm "$BIN/npm"; OUT="$(js 'm.ensure(cfg,env,{})')"
-contains "no npm on PATH: says so" "$(get "$OUT" 'd.ok+d.message')" "npm is not on PATH"
+fails "no npm on PATH" "$OUT" "npm is not on PATH"
 new_case; fake_ab "$C/native" 0.45.1 broken; OUT="$(js 'm.ensure(cfg,env,{})')"
-contains "a browser that cannot start: not ok, with the tool's own error" "$(get "$OUT" 'd.ok+d.message')" "libnss3.so"
+fails "a browser that cannot start" "$OUT" "libnss3.so"
+
+# --no-sandbox is never silent.
+new_case; echo 1 > "$C/sys/proc/sys/kernel/apparmor_restrict_unprivileged_userns"
+OUT="$(js 'm.ensure(cfg,env,{})')"
+contains "--no-sandbox: the message says it was added" "$(get "$OUT" 'd.message')" "--no-sandbox"
+contains "--no-sandbox: and why" "$(get "$OUT" 'd.message')" "apparmor_restrict_unprivileged_userns"
+check "--no-sandbox: still ok" "$(get "$OUT" 'd.ok')" "true"
+new_case; check "no --no-sandbox: no message" "$(get "$(js 'm.ensure(cfg,env,{})')" 'd.message')" ""
+
+# The check must never attach to a browser somebody is using.
+new_case; fake_ab "$BIN/agent-browser" 0.45.1 ""
+js 'm.ensure(cfg,env,{})' '{}' AGENT_BROWSER_CDP=9222 AGENT_BROWSER_AUTO_CONNECT=1 AGENT_BROWSER_PROVIDER=x AGENT_BROWSER_CONFIG="$C/mine.json" >/dev/null
+check "the check uses an empty config and no connection settings" "$(sort -u "$C/conf")" "conf={} cdp="
+
+# === the kit directory belongs to the kit ====================================
+new_case; mkdir -p "$KIT/node_modules/@agent-browser/$NATIVE_PKG/bin" "$KIT/node_modules/agent-browser"
+echo '{"name":"my-app"}' > "$KIT/package.json"; echo mine > "$KIT/node_modules/agent-browser/index.js"
+before="$(cd "$KIT" && find . | sort | cksum)"
+for need in agent-browser playwright-fallback; do
+  OUT="$(js "m.ensure(cfg,env,{need:'$need'})")"
+  fails "somebody else's directory as kit dir ($need)" "$OUT" "QA_BROWSER_HOME"
+done
+check "somebody else's directory: nothing changed, npm not run" "$(cd "$KIT" && find . | sort | cksum)$(log | grep -c '^np')" "${before}0"
+fake_ab "$(KIT_AB)" 0.45.1 ""
+check "and its agent-browser is not taken for the kit's" "$(js 'm.findAgentBrowser(cfg,env)')" "null"
+new_case; own_kit; mkdir -p "$C/app/node_modules/agent-browser"; ln -s "$C/app/node_modules" "$KIT/node_modules"
+OUT="$(js 'm.ensure(cfg,env,{})')"
+fails "a linked node_modules" "$OUT" "symbolic link"
+check "a linked node_modules: the target is untouched" "$([ -d "$C/app/node_modules/agent-browser" ] && echo yes)$(log | grep -c '^npm')" "yes0"
+new_case; own_kit; mkdir -p "$C/app/@playwright/mcp" "$KIT/node_modules"; ln -s "$C/app/@playwright" "$KIT/node_modules/@playwright"
+OUT="$(js 'm.ensure(cfg,env,{need:"playwright-fallback"})')"
+fails "a linked package scope" "$OUT" "symbolic link"
+check "a linked package scope: the target is untouched" "$([ -d "$C/app/@playwright/mcp" ] && echo yes)" "yes"
+new_case; mkdir -p "$KIT"
+check "an empty directory is taken and marked" "$(js 'm.ensure(cfg,env,{}).ok')$(ls "$KIT/.qa-e2e-pilot-kit" >/dev/null 2>&1 && echo marked)" "truemarked"
+new_case; js 'm.ensure(cfg,env,{})' '{"autoInstall":false}' >/dev/null
+( cd "$C" && CASE="$C" NATIVE_PKG="$NATIVE_PKG" PATH="$TOOLS" "$BIN/npm" install --prefix "$KIT" agent-browser@0.45.1 )
+check "autoInstall:false: a copy installed with the printed command is found" "$(js 'm.findAgentBrowser(cfg,env).source')" "kit"
 
 # A damaged or outdated kit copy is repaired. Real npm calls it "up to date", as the fake does.
 for damage in empty truncated old; do
@@ -277,14 +322,41 @@ for i in 1 2 3 4 5 6; do js 'm.ensure(cfg,env,{}).ok' > "$C/w$i" & done; wait
 check "six runs at once: all ok, one npm install" "$(cat "$C"/w? | sort | uniq -c | tr -s ' ')$(log | grep -c '^npm')" " 6 true1"
 check "a finished lock leaves no lock directory" "$([ -e "$KIT/.install.lock" ] && echo yes || echo no)" "no"
 sleep 0 & DEAD=$!; wait "$DEAD"
-new_case; mkdir -p "$KIT/.install.lock"
+new_case; own_kit; mkdir -p "$KIT/.install.lock"
 printf '{"pid":%s,"host":"%s","token":"t1","at":%s}' "$DEAD" "$(node -p 'os.hostname()')" "$(node -p 'Date.now()')" > "$KIT/.install.lock/holder.json"
 check "a lock left by a dead process is taken over" "$(js 'm.ensure(cfg,env,{}).ok')" "true"
-new_case; mkdir -p "$KIT/.install.lock"
+new_case; own_kit; mkdir -p "$KIT/.install.lock"
 printf '{"pid":%s,"host":"%s","token":"t2","at":%s}' "$$" "$(node -p 'os.hostname()')" "$(node -p 'Date.now()')" > "$KIT/.install.lock/holder.json"
 OUT="$(js 'm.ensure(cfg,env,{})' '{}' QA_BROWSER_LOCK_WAIT_MS=300)"
-contains "a live holder is respected, and the wait is bounded" "$(get "$OUT" 'd.ok+d.message')" "pid $$"
+fails "a live holder is respected, and the wait is bounded" "$OUT" "pid $$"
 check "a live holder's lock is left alone" "$([ -f "$KIT/.install.lock/holder.json" ] && echo yes)$(log | grep -c '^npm')" "yes0"
+
+# Age never beats a live process; a reused pid does not count as one.
+hold() { own_kit; mkdir -p "$KIT/.install.lock"; printf '%s' "$1" > "$KIT/.install.lock/holder.json"; }
+HOST="$(node -p 'os.hostname()')"; NOW="$(node -p 'Date.now()')"; OLD=$((NOW - 86400000))
+new_case; hold "{\"pid\":$$,\"host\":\"$HOST\",\"token\":\"t3\",\"at\":$OLD}"
+fails "a live holder from yesterday is still respected" "$(js 'm.ensure(cfg,env,{})' '{}' QA_BROWSER_LOCK_WAIT_MS=300)" "pid $$"
+new_case; hold "{\"pid\":$$,\"started\":\"long ago\",\"host\":\"$HOST\",\"token\":\"t4\",\"at\":$NOW}"
+check "a pid now used by another process is not the holder" "$(js 'm.ensure(cfg,env,{}).ok' '{}' QA_BROWSER_LOCK_WAIT_MS=300)" "true"
+new_case; hold "{\"pid\":$DEAD,\"host\":\"other-host\",\"token\":\"t5\",\"at\":$NOW}"
+fails "another host's fresh lock is respected" "$(js 'm.ensure(cfg,env,{})' '{}' QA_BROWSER_LOCK_WAIT_MS=300)" "other-host"
+new_case; hold "{\"pid\":$$,\"host\":\"other-host\",\"token\":\"t6\",\"at\":$OLD}"
+check "another host's old lock expires" "$(js 'm.ensure(cfg,env,{}).ok')" "true"
+CHILD="$(node -e 'const c=require("child_process").spawn("sleep",["30"],{detached:true,stdio:"ignore"});c.unref();console.log(c.pid)')"
+new_case; hold "{\"pid\":$DEAD,\"child\":$CHILD,\"host\":\"$HOST\",\"token\":\"t7\",\"at\":$NOW}"
+fails "a dead holder whose installer still runs keeps the lock" "$(js 'm.ensure(cfg,env,{})' '{}' QA_BROWSER_LOCK_WAIT_MS=300)" "pid $CHILD"
+kill "$CHILD"
+check "and loses it when the installer ends" "$(js 'm.ensure(cfg,env,{}).ok')" "true"
+
+# The installer runs in its own process group: a timeout ends all of it, and killing the kit
+# does not let a second install start beside the first.
+new_case; js 'm.ensure(cfg,env,{})' '{}' FAKE_NPM_LATE=1 FAKE_NPM_SLEEP=5 QA_BROWSER_INSTALL_TIMEOUT_MS=300 >/dev/null
+sleep 1.2; check "timeout: the installer's own children are stopped too" "$([ -e "$C/late" ] && echo alive || echo stopped)" "stopped"
+new_case; js 'm.ensure(cfg,env,{})' '{}' FAKE_NPM_SLEEP=2 >/dev/null 2>&1 & A=$!
+for _ in $(seq 1 50); do grep -q '"child"' "$KIT/.install.lock/holder.json" 2>/dev/null && break; sleep 0.1; done
+check "the holder file names the installer" "$(get "$(cat "$KIT/.install.lock/holder.json")" 'Number.isInteger(d.child)')" "true"
+kill -9 "$(get "$(cat "$KIT/.install.lock/holder.json")" 'd.pid')"; wait "$A" 2>/dev/null
+check "the kit is killed: the next run waits for that installer and reuses its work" "$(js 'm.ensure(cfg,env,{}).ok')$(log | grep -c '^npm')" "true1"
 
 # === Playwright as fallback =================================================
 new_case
@@ -297,6 +369,10 @@ contains "playwrightMcp after install: the kit copy, no npx" "$(js 'm.playwright
 check "fallback: installed once" "$(log | wc -l | tr -d ' ')" "0"
 rm -r "$KIT/node_modules/playwright-core"
 check "fallback with a missing dependency: reinstalled" "$(get "$(js 'm.ensure(cfg,env,{need:"playwright-fallback"})')" 'd.ok')$(log | grep -c '^npm')" "true1"
+echo 'throw new Error("cut short")' > "$KIT/node_modules/@playwright/mcp/cli.js"
+check "playwrightMcp never returns a server that does not start" "$(js 'm.playwrightMcp(env)[0]')" "npx"
+: > "$LOG"
+check "fallback that does not start: reinstalled" "$(get "$(js 'm.ensure(cfg,env,{need:"playwright-fallback"})')" 'd.ok')$(log | grep -c '^npm')" "true1"
 new_case; OUT="$(js 'm.ensure(cfg,env,{need:"playwright-fallback"})' '{"driver":"agent-browser"}')"
 check "driver agent-browser never gets Playwright" "$(get "$OUT" 'd.ok')$(log | wc -l | tr -d ' ')" "false0"
 contains "and the message names the setting" "$(get "$OUT" 'd.message')" 'browser.driver'
@@ -321,10 +397,10 @@ OUT="$(js 'm.ensure(cfg,env,{})' "$PW" QA_HARNESS=claude)"
 check "outside a session (CI): installed, no restart needed" "$(get "$OUT" 'd.ok+""+d.restartRequired')" "truefalse"
 new_case; fake_claude '[]' 1
 OUT="$(js 'm.ensure(cfg,env,{})' "$PW" CLAUDECODE=1)"
-contains "plugin install failure: its error" "$(get "$OUT" 'd.ok+d.message')" "marketplace not found"
+fails "plugin install failure" "$OUT" "marketplace not found"
 new_case; fake_claude '[{"id":"playwright@claude-plugins-official","enabled":false}]'
 OUT="$(js 'm.ensure(cfg,env,{})' "$PW" CLAUDECODE=1)"
-contains "a plugin the user disabled is reported, not switched on" "$(get "$OUT" 'd.ok+d.commands.join()')$(log | grep -cE 'plugin (install|enable)')" "falseclaude plugin enable playwright@claude-plugins-official0"
+check "a plugin the user disabled is reported, not switched on" "$(get "$OUT" 'd.ok+d.commands.join()')$(log | grep -cE 'plugin (install|enable)')" "falseclaude plugin enable playwright@claude-plugins-official0"
 new_case; fake_claude '[]'
 OUT="$(js 'm.ensure(cfg,env,{})' '{"driver":"playwright","source":"config","autoInstall":false}' CLAUDECODE=1)"
 check "autoInstall:false: command only" "$(get "$OUT" 'd.ok+d.commands.join()')$(log | grep -c 'plugin install')" "falseclaude plugin install playwright@claude-plugins-official0"
@@ -341,6 +417,27 @@ contains "claude not on PATH: says it was not checked" "$(get "$OUT" 'd.message'
 new_case; fake_claude 'garbage'
 check "unreadable plugin list: never fails the run" "$(get "$(js 'm.ensure(cfg,env,{})' "$PW" CLAUDECODE=1)" 'd.ok')$(log | grep -c 'plugin install')" "true0"
 
+# A Claude user's own Playwright server is enough: not blocked, no plugin installed.
+own_server_ok() { # <name>
+  local o; o="$(js 'm.ensure(cfg,env,{})' "$PW" CLAUDECODE=1)"
+  check "own server, $1: ok, no plugin" "$(get "$o" 'd.ok+""+d.restartRequired')$(log | grep -c 'plugin install')" "truefalse0"
+  contains "own server, $1: says what is recorded" "$(get "$o" 'd.message')" "official plugin"
+  not_contains "own server, $1: file contents are not printed" "$o" "s3cret"
+}
+SRV='{"mcpServers":{"mybrowser":{"command":"npx","args":["-y","@playwright/mcp@latest"],"env":{"KEY":"s3cret"}}}}'
+new_case; fake_claude '[]'; printf '%s' "$SRV" > "$C/proj/.mcp.json"; own_server_ok "project .mcp.json"
+new_case; fake_claude '[]'; printf '%s' "$SRV" > "$C/home/.claude.json"; own_server_ok "user"
+new_case; fake_claude '[]'; printf '{"projects":{"%s":%s}}' "$C/proj" "${SRV/npx/\/opt\/s3cret\/mcp-server-playwright}" > "$C/home/.claude.json"; own_server_ok "this project in the user file"
+new_case; fake_claude '[]'; printf '{"projects":{"/some/other":%s}}' "$SRV" > "$C/home/.claude.json"
+js 'm.ensure(cfg,env,{})' "$PW" CLAUDECODE=1 >/dev/null
+check "another project's server does not count" "$(log | grep -c 'plugin install')" "1"
+new_case; fake_claude '[]'; printf '{"mcpServers":{"x":{"command":"npx","args":["other"],"env":{"A":"@playwright/mcp"}}}}' > "$C/home/.claude.json"
+js 'm.ensure(cfg,env,{})' "$PW" CLAUDECODE=1 >/dev/null
+check "only command and args are looked at" "$(log | grep -c 'plugin install')" "1"
+new_case; fake_claude '[]'; printf '%s' "$SRV" > "$C/proj/.mcp.json"; printf '{"projects":{"%s":{"disabledMcpjsonServers":["mybrowser"]}}}' "$C/proj" > "$C/home/.claude.json"
+js 'm.ensure(cfg,env,{})' "$PW" CLAUDECODE=1 >/dev/null
+check "a server switched off for this project does not count" "$(log | grep -c 'plugin install')" "1"
+
 # === Playwright as the main driver, other harnesses =========================
 new_case; fake_claude '[]'; exe_at "$C/sys/opt/google/chrome/chrome"; exe_at "$C/sys/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
 OUT="$(js 'm.ensure(cfg,env,{})' "$PW" QA_HARNESS=codex)"
@@ -354,8 +451,17 @@ contains "with the exact argument" "$(get "$OUT" 'd.message')" '"--browser", "ch
 printf '[mcp_servers.playwright-qa]\nargs = ["-y", "@playwright/mcp@0.0.79", "--browser", "chromium"]\n[x]\nargs = ["--browser", "firefox"]\n' > "$C/proj/.codex/config.toml"
 : > "$LOG"; OUT="$(js 'm.ensure(cfg,env,{})' "$PW" QA_HARNESS=codex)"
 check "server set to chromium and it is present: ok" "$(get "$OUT" 'd.ok')$(log | grep -v dry-run | wc -l | tr -d ' ')" "true0"
+check "the browser is checked while holding the lock" "$(cat "$C/dry")" "locked"
 rm -rf "$C/home/.cache"; : > "$LOG"; OUT="$(js 'm.ensure(cfg,env,{})' "$PW" QA_HARNESS=codex)"
 check "server set to chromium and it is missing: installed, no restart" "$(get "$OUT" 'd.ok+""+d.restartRequired')$(log | grep -vc dry-run)" "truefalse1"
+for v in "" "@latest"; do
+  new_case; mkdir -p "$C/proj/.codex"
+  printf '[mcp_servers.p]\nargs = ["-y", "@playwright/mcp%s", "--browser", "chromium"]\n' "$v" > "$C/proj/.codex/config.toml"
+  OUT="$(js 'm.ensure(cfg,env,{})' "$PW" QA_HARNESS=codex)"
+  contains "server '$v' without a fixed version: the pinned one's browser" "$(log)" "npx :: --yes @playwright/mcp@0.0.88 install-browser chromium"
+  contains "server '$v' without a fixed version: says it may differ" "$(get "$OUT" 'd.ok+d.message')" "true"
+  contains "server '$v' without a fixed version: names the pin" "$(get "$OUT" 'd.message')" "@playwright/mcp@0.0.88"
+done
 : > "$LOG"; OUT="$(js 'm.ensure(cfg,env,{})' "$ED" QA_HARNESS=codex)"
 check "edited drivers on another harness: nothing run" "$(get "$OUT" 'd.ok')$(log | wc -l | tr -d ' ')" "true0"
 

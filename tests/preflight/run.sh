@@ -109,6 +109,13 @@ OUT="$(pf QA_RUN_ID=old)"
 contains "QA_RUN_ID names the run whose effective config is used" "$OUT" "Browser driver: playwright (config)"
 rm -rf "$WORK/proj/.qa/runs"
 
+# node stops halfway through the check (killed, out of memory): never "complete".
+mkdir -p "$WORK/halfnode"; printf '#!/usr/bin/env bash\nprintf "driver\\tboth\\ninfo\\tBrowser driver: both\\n"; kill -9 $$\n' > "$WORK/halfnode/node"; chmod +x "$WORK/halfnode/node"
+OUT="$(pf PATH="$WORK/halfnode:$BIN:$TOOLS")"; RC=$?
+check "node killed during the driver check: aborts" "$RC" "1"
+contains "node killed during the driver check: says so" "$OUT" "did not finish"
+not_contains "node killed during the driver check: no final verdict" "$OUT" "Pre-flight complete"
+
 cfg "{$URL,\"browser\":{\"driver\":\"selenium\"}}"
 OUT="$(pf)"; RC=$?
 check "invalid browser.driver aborts" "$RC" "1"
