@@ -60,6 +60,8 @@ function keepOut(s, holder, v) {
   try { s.remember(() => secrets.learn(s.dir, [v.text], v.secret ? 'secret' : 'typed')); } catch (e) { throw new DriverError('nothing was typed: the value could not be kept out of the record (' + e.message + ')'); }
   v.hidden = true;
 }
+// Only the act itself may say that it was done when a dialog stops it: the reads around it may not.
+function reading(fn) { try { return fn(); } catch (e) { e.acted = false; throw e; } }
 function putText(s, verb, sel, v) { return put(s, verb === 'select' ? ['select', '--', sel, v.text] : [verb, sel, '--', v.text], v); }
 function put(s, cmd, v) {
   if (!v.hidden) return s.send(cmd);
@@ -144,7 +146,7 @@ function after(s, first, reply) {
 function act(s, args) {
   s.rec.marks.act = mark(requests(s));
   let r;
-  try { r = s.send(args); } catch (e) { if (e.dialogOpened) return 'Done\n' + e.message; throw e; }
+  try { r = s.send(args); } catch (e) { if (e.acted) return 'Done\n' + e.message; throw e; }
   return after(s, 'Done', r);
 }
 // Part of a form was filled before a field failed: keep what was done so it can be recorded.
@@ -163,7 +165,7 @@ const caps = {
     return 'Page: ' + s.rec.url + (r.dialog ? '\n' + r.dialog : '\nTitle: ' + ((r.data && r.data.title) || ''));
   },
   browser_navigate_back(s) {
-    try { s.send(['back']); } catch (e) { if (e.dialogOpened) return 'Done\n' + e.message; throw e; }
+    try { s.send(['back']); } catch (e) { if (e.acted) return 'Done\n' + e.message; throw e; }
     s.rec.url = maskUrl((s.send(['get', 'url']).data || {}).url || s.rec.url);
     return 'Page: ' + s.rec.url;
   },
@@ -186,16 +188,16 @@ const caps = {
   },
   browser_type(s, a) {
     const sel = target(a), v = value(a, 'text');
-    if (fieldIsSecret(s, sel)) v.secret = true;
+    if (reading(() => fieldIsSecret(s, sel))) v.secret = true;
     keepOut(s, a, v);
     s.rec.marks.act = mark(requests(s));
     try { putText(s, a.slowly ? 'type' : 'fill', sel, v); } catch (e) {
-      if (!e.dialogOpened) throw e;
+      if (!e.acted) throw e;
       if (a.submit) throw partly(new DriverError('the text was typed, but Enter was not pressed. ' + e.message), Object.assign({}, a, { submit: false }));
       return 'Done\n' + e.message;
     }
     let r;
-    if (a.submit) { try { r = s.send(['press', 'Enter']); } catch (e) { if (e.dialogOpened) return 'Done\n' + e.message; throw partly(e, Object.assign({}, a, { submit: false })); } }
+    if (a.submit) { try { r = s.send(['press', 'Enter']); } catch (e) { if (e.acted) return 'Done\n' + e.message; throw partly(e, Object.assign({}, a, { submit: false })); } }
     return after(s, 'Done', r);
   },
   browser_fill_form(s, a) {
@@ -207,13 +209,13 @@ const caps = {
       if (p.type === 'checkbox' || p.type === 'radio') s.send([/^(true|1|on|yes|checked)$/i.test(p.v.text) ? 'check' : 'uncheck', p.sel]);
       else if (p.type === 'combobox') { keepOut(s, p.f, p.v); putText(s, 'select', p.sel, p.v); }
       else {
-        if (fieldIsSecret(s, p.sel)) p.v.secret = true;
+        if (reading(() => fieldIsSecret(s, p.sel))) p.v.secret = true;
         keepOut(s, p.f, p.v);
         putText(s, 'fill', p.sel, p.v);
       }
       filled.push(p.f);
     } catch (e) {
-      if (e.dialogOpened) {
+      if (e.acted) {
         filled.push(p.f);
         if (filled.length === plan.length) return 'Filled ' + plan.length + ' field(s)\n' + e.message;
         throw partly(new DriverError('the ' + filled.length + ' field(s) up to ' + (p.f.name || p.sel) + ' are filled and recorded, the others are not. ' + e.message), Object.assign({}, a, { fields: filled }));
@@ -269,7 +271,7 @@ const caps = {
     if (t !== undefined && /^@?e\d+$/.test(t)) refuse('evaluate takes a CSS selector as its target, not a ref');
     let r;
     try { r = s.send(['eval', '--stdin'], { input: script(src, t === undefined ? '' : target({ target: t })), payload: src }); } catch (e) {
-      if (e.dialogOpened) return 'undefined\nThe script has not finished, so its result is not known. ' + e.message; throw e;
+      if (e.acted) return 'undefined\nThe script has not finished, so its result is not known. ' + e.message; throw e;
     }
     const v = r.data ? r.data.result : undefined;
     return v === undefined ? 'undefined' : JSON.stringify(v);
@@ -353,13 +355,13 @@ const caps = {
   },
   browser_tabs(s, a) {
     const tabs = () => (s.send(['tab', 'list']).data || {}).tabs || [];
-    const pick = () => { const t = tabs()[Number(a.index)]; if (!t) refuse('"index" must be a tab from the list'); return t.tabId; };
+    const pick = () => reading(() => { const t = tabs()[Number(a.index)]; if (!t) refuse('"index" must be a tab from the list'); return t.tabId; });
     try {
     if (a.action === 'new') { s.send(a.url ? ['tab', 'new', '--', String(a.url)] : ['tab', 'new']); s.watch(); }
     else if (a.action === 'close') s.send(a.index === undefined ? ['tab', 'close'] : ['tab', 'close', pick()]);
     else if (a.action === 'select') s.send(['tab', pick()]);
     else if (a.action !== 'list') refuse('"action" is list, new, close or select');
-    } catch (e) { if (e.dialogOpened) return 'Done\n' + e.message; throw e; }
+    } catch (e) { if (e.acted) return 'Done\n' + e.message; throw e; }
     const now = tabs(), cur = now.find((t) => t.active);
     if (cur && cur.url) s.rec.url = maskUrl(cur.url);
     return now.map((t, i) => i + ': ' + (t.active ? '(current) ' : '') + '[' + (t.title || '') + '](' + maskUrl(t.url) + ')').join('\n');

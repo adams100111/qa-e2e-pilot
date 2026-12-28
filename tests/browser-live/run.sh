@@ -32,7 +32,7 @@ cfg true; echo hi > up.txt   # the default: with the step log, and so with the d
 cat > d.html <<'H'
 <title>D</title><script>if (location.hash === '#load') alert('on load')</script><p id=o>-</p>
 <button id=c onclick="o.textContent=confirm('sure?')">c</button><button id=two onclick="o.textContent=confirm('one?')+'/'+prompt('two?','d')">2</button>
-<button id=late onclick="setTimeout(()=>{o.textContent='late '+confirm('later?')},700)">l</button><input id=i onchange="alert('changed')"><button id=leave onclick="onbeforeunload=(e)=>{e.preventDefault();return 1}">x</button>
+<button id=late onclick="setTimeout(()=>{o.textContent='late '+confirm('later?')},700)">l</button><input id=f1><input id=f2><script>if (location.hash === "#two") f1.oninput = () => setTimeout(() => alert("after input"), +location.search.slice(1)); if (location.hash === "#soon") addEventListener("load", () => setTimeout(() => alert("soon"), +location.search.slice(1)))</script><input id=i onchange="alert('changed')"><button id=leave onclick="onbeforeunload=(e)=>{e.preventDefault();return 1}">x</button>
 H
 python3 -u -m http.server 0 --bind 127.0.0.1 > srv.txt 2>&1 & SRV2=$!; for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do grep -q port srv.txt && break; sleep 0.2; done
 D="http://127.0.0.1:$(grep -o 'port [0-9]*' srv.txt | cut -d' ' -f2)/d.html"
@@ -52,7 +52,19 @@ b browser_click '{"target":"#leave"}' >/dev/null; OUT="$(b browser_navigate '{"u
 OUT="$(b browser_handle_dialog '{"accept":false}')"; contains "staying is reported" "$OUT" "Dismissed"; check "and the page is the old one" "$(ev 'location.pathname')" '"/d.html"'
 b browser_navigate '{"url":"http://127.0.0.1:1/gone"}' >/dev/null; OUT="$(b browser_handle_dialog '{"accept":true}')"; contains "a page that fails to load after its dialog says so" "$OUT" "ERR_"
 b browser_navigate "{\"url\":\"$D\"}" >/dev/null
-L="$(b session-log | jq -r .path)"; check "every act and answer is in the step log" "$(jq -r '[.steps[]|select(.command|test("^(click|dialog (accept|dismiss))"))|.command|split(" ")[0]]|join(" ")' "$L" | tr ' ' '\n' | sort | uniq -c | awk '{print $1,$2}' | paste -sd' ' -)" "5 click 10 dialog"
+for MS in 5 40 80 120 180; do # the alert comes during another step of the call each time
+  b browser_navigate "{\"url\":\"$D?$MS#two\"}" >/dev/null
+  b browser_fill_form '{"fields":[{"name":"one","target":"#f1","value":"AAA"},{"name":"two","target":"#f2","value":"BBB"}]}' >/dev/null; sleep 0.4
+  REC="$(jq -c 'select(.tool|endswith("fill_form")).args.fields|map(.name)' "$TS" | tail -1)"; b browser_handle_dialog '{"accept":true}' >/dev/null
+  check "a dialog $MS ms after typing: only the fields that are filled are recorded" "$REC" "$(ev '["f1","f2"].map((x,i)=>document.getElementById(x).value?["one","two"][i]:"").filter(Boolean)')"
+done
+for MS in 60 250; do N="$(grep -c browser_navigate "$TS")"; T0=$SECONDS; OUT="$(b browser_navigate "{\"url\":\"$D?$MS#soon\"}")"; sleep 0.5
+  check "a page that opens a dialog $MS ms after loading is recorded" "$(( $(grep -c browser_navigate "$TS") - N ))" "1"; b browser_handle_dialog '{"accept":true}' >/dev/null; b browser_snapshot '{}' >/dev/null; check "and work goes on" "$?" 0; check "without a wait" "$(( SECONDS - T0 < 25 ))" "1"; done
+kill_keeper() { kill -9 "$(jq -r .keeper.pid ".qa/runs/$RUN/browser-session-main.json")"; }
+U0="$(node "$SK/driving-browser-qa/scripts/parse-session-log.js" "$(b session-log | jq -r .path)" | jq '[.[]|select(.code|startswith("unrecorded"))]|length')"
+b browser_evaluate '{"function":"() => { confirm(\"left\"); }"}' >/dev/null; kill_keeper; b browser_snapshot '{}' >/dev/null; check "work goes on when the watcher is killed" "$?" 0; check "its folder is removed" "$(ls -d "$TMPDIR"/qa-dialogs-* | wc -l | tr -d ' ')" "1"
+L="$(b session-log | jq -r .path)"; check "and the act it held is still ours" "$(node "$SK/driving-browser-qa/scripts/parse-session-log.js" "$L" | jq '[.[]|select(.code|startswith("unrecorded"))]|length')" "$U0"
+L="$(b session-log | jq -r .path)"; check "every act and answer is in the step log" "$(jq -r '[.steps[]|select(.command|test("^(click|dialog (accept|dismiss))"))|.command|split(" ")[0]]|join(" ")' "$L" | tr ' ' '\n' | sort | uniq -c | awk '{print $1,$2}' | paste -sd' ' -)" "5 click 17 dialog"
 check "none of them is unrecorded" "$(node "$SK/driving-browser-qa/scripts/parse-session-log.js" "$L" | jq '[.[]|select(.code|startswith("unrecorded"))]|length')" "0"
 cp "$L" steps.before; b browser_click '{"target":"#c"}' >/dev/null; b browser_handle_dialog '{"accept":true}' >/dev/null; b browser_handle_dialog '{"accept":true}' >/dev/null; b session-log >/dev/null; check "an answer to no dialog is not logged as an act" "$(jq '[.steps[]|select(.via=="dialogs")]|length' "$L")" "$(( $(jq '[.steps[]|select(.via=="dialogs")]|length' steps.before) + 1 ))"
 b browser_click '{"target":"#c"}' >/dev/null; T0=$SECONDS; b browser_close '{}' >/dev/null; check "closing with a dialog open works at once" "$(( SECONDS - T0 < 20 ))" "1"; sleep 1

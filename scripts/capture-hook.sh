@@ -540,17 +540,16 @@ main() {
   if [[ -n "${QA_HOOK_RUN:-}" ]]; then
     run_id="$QA_HOOK_RUN"
   else
-    case "$input" in *checkpoint.sh*|*journal*.sh*|*qa-resume.sh*|*browser.sh*)
-      owner_bind "$sid" "$agent" "$(extract_json_field "$(extract_json_object "$input" tool_input)" command)" ;;
-    esac
+    owner_is_engine "$input" && owner_bind "$sid" "$agent" "$(extract_json_field "$(extract_json_object "$input" tool_input)" command)"
+    owner_seen "$sid"
     run_id="$(owner_resolve "$sid" "$agent")" || owner_rc=$?
   fi
   if [[ "$owner_rc" -eq 3 ]]; then
     warn "this call belongs to no known run, no-op"
     case "$(extract_json_field "$input" tool_name)" in *browser_*)
-      if owner_token "$sid" && [[ ! -e "${QA_BASE}/.callers/n-${sid}" ]]; then
+      if [[ ! -e "${QA_BASE}/.callers/n-${sid}" || "$input" == *__browser_navigate\"* ]]; then
         : > "${QA_BASE}/.callers/n-${sid}"
-        emit_context "This browser call was not recorded for any QA run: the current run belongs to another session or subagent. To go on with a run here, use /qa-resume <run-id>. A new run records from its first journal event."
+        emit_context "This browser call was not recorded for any QA run: the current run belongs to another session that is at work. To go on with a run here, use /qa-resume <run-id>. A new run records from its first journal event."
       fi ;;
     esac
     return 0

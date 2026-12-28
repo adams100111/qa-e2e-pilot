@@ -58,7 +58,8 @@ class Session {
     // A typed secret can stand in an address or a script. The page to open again is then the site itself.
     const clean = (t) => (typeof t === 'string' ? scrub(this.dir, t, 'other') : t);
     const page = (u) => { if (clean(u) === u) return u; try { return new URL(u).origin + '/'; } catch (e) { return ''; } };
-    const rec = Object.assign({}, this.rec, { url: page(this.rec.url), waiting: this.rec.waiting && Object.assign({}, this.rec.waiting, { payload: clean(this.rec.waiting.payload) }), calls: this.rec.calls.map((c) => (c.payload === undefined ? c : Object.assign({}, c, { payload: clean(c.payload) }))), events: this.rec.events.map((e) => (e.url ? Object.assign({}, e, { url: page(e.url) }) : e)) });
+    const held = (w) => w && Object.assign({}, w, { payload: clean(w.payload) });
+    const rec = Object.assign({}, this.rec, { url: page(this.rec.url), waiting: held(this.rec.waiting), lostWait: held(this.rec.lostWait), calls: this.rec.calls.map((c) => (c.payload === undefined ? c : Object.assign({}, c, { payload: clean(c.payload) }))), events: this.rec.events.map((e) => (e.url ? Object.assign({}, e, { url: page(e.url) }) : e)) });
     fs.writeFileSync(tmp, JSON.stringify(rec, null, 1) + '\n');
     fs.renameSync(tmp, this.file);
   }
@@ -87,10 +88,12 @@ class Session {
     const input = opts.input === undefined ? '' : opts.input, timeout = opts.timeout || 90000, keeper = this.keeper();
     let r;
     if (keeper) {
+      // A dialog that is already open: this command would only wait for it, so it is not sent.
+      if (keeper.open() && !/^(session|close)$/.test(args[0])) throw this.dialogOpened();
       r = dialogs.run(keeper, this.bin, argv, { env: this.env(), input, timeout });
       if (r.waiting) {
         this.rec.waiting = Object.assign(r.waiting, { verb: args[0], payload: opts.payload, batch: opts.batch });
-        throw this.dialogOpened();
+        throw Object.assign(this.dialogOpened(), { acted: true }); // this command was sent, and opened it or was overtaken by it
       }
       if (r.timedOut) r.error = { code: 'ETIMEDOUT' };
     } else r = spawnSync(this.bin, argv, { env: this.env(), encoding: 'utf8', input, timeout, maxBuffer: 256 * 1024 * 1024 });
@@ -128,12 +131,16 @@ class Session {
   // Several commands in one call, on stdin: values never appear in the process list. Batch rows carry
   // no step number, so the steps are claimed by verb and order from the daemon's log.
   batch(cmds) {
-    const before = this.stepLog ? this.lastSeq() : 0;
+    let before = 0;
+    try { if (this.stepLog) before = this.lastSeq(); } catch (e) { e.acted = false; throw e; }
     const rows = this.send(['batch'], { input: JSON.stringify(cmds), batch: { before, verbs: cmds.map((c) => c[0]) } });
-    this.claimBatch(before, cmds.map((c) => c[0]));
+    this.owe(before, cmds.map((c) => c[0]));
     if (!Array.isArray(rows)) throw new DriverError('agent-browser gave an unexpected batch reply');
     return rows;
   }
+  // The steps of a batch are read afterwards. A dialog can come in between: then the next command does it.
+  owe(before, verbs) { (this.rec.unclaimed = this.rec.unclaimed || []).push({ before, verbs }); try { this.settleClaims(); } catch (e) { if (!e.dialogOpened) throw e; } }
+  settleClaims() { while (this.rec.unclaimed && this.rec.unclaimed.length) { this.claimBatch(this.rec.unclaimed[0].before, this.rec.unclaimed[0].verbs); this.rec.unclaimed.shift(); } }
   claimBatch(before, verbs) {
     const steps = this.stepLog ? this.steps().filter((s) => s.seq > before) : [];
     // Only the verb is compared: the daemon logs a snapshot ref under the element's own name.
@@ -151,7 +158,10 @@ class Session {
     if (!this.rec.keeper) return null;
     const k = new dialogs.Keeper(this.rec.keeper);
     if (k.alive()) return k;
-    this.rec.keeper = null; return null;
+    // It was killed. A command that waited for a dialog goes on, because Chrome dismisses the dialog then.
+    this.rec.keeper = null;
+    if (this.rec.waiting && fs.existsSync(k.rec.dir)) { this.rec.lostDir = k.rec.dir; this.rec.lostWait = this.rec.waiting; this.rec.waiting = null; } else k.stop();
+    return null;
   }
   // Only the step log makes commands wait for a dialog, so without it no keeper is needed.
   keep() {
@@ -191,10 +201,19 @@ class Session {
     }
     this.rec.dialog = false; this.rec.waiting = null;
     if (r) {
-      try { this.read(r, [w.verb], { payload: w.payload }); if (w.batch) this.claimBatch(w.batch.before, w.batch.verbs); } catch (e) { note = e.message; }
+      if (w.batch) (this.rec.unclaimed = this.rec.unclaimed || []).push(w.batch);
+      try { this.read(r, [w.verb], { payload: w.payload }); } catch (e) { note = e.message; }
     }
-    for (const c of (this.rec.answers || []).splice(0)) this.external(c, this.rec.url, 'dialogs');
+    this.settleClaims();
+    while (this.rec.answers && this.rec.answers.length) { this.external(this.rec.answers[0], this.rec.url, 'dialogs'); this.rec.answers.shift(); }
     return /^Timed out after \d+ms waiting for load state/.test(note) ? '' : note; // a person may take long to answer
+  }
+
+  // What a killed watcher left: the reply of the command it held, and its folder.
+  salvage() {
+    if (!this.rec.lostDir) return;
+    this.rec.waiting = this.rec.lostWait; this.rec.lostWait = null;
+    try { if (this.rec.waiting) this.finish(); } finally { fs.rmSync(this.rec.lostDir, { recursive: true, force: true }); this.rec.lostDir = null; }
   }
 
   steps() {
@@ -231,7 +250,7 @@ class Session {
         newTab(); r = this.send(['open', '--', url], first);
       }
     } catch (e) {
-      if (!e.dialogOpened) {
+      if (!e.acted) {
         if (fresh && e.exit !== 3) { this.unwatch(); try { this.send(['close']); } catch (x) { /* it never started */ } } // nobody else would close it
         throw e;
       }
@@ -310,7 +329,7 @@ class Session {
   // Forget a browser that is gone (closed by us, or lost).
   reset() {
     this.unwatch();
-    Object.assign(this.rec, { open: false, dialog: false, marks: {}, calls: [], harvested: 0, keeper: null, waiting: null, answers: [], owed: false, unwatched: false });
+    Object.assign(this.rec, { open: false, dialog: false, marks: {}, calls: [], harvested: 0, keeper: null, waiting: null, answers: [], unclaimed: [], owed: false, unwatched: false });
   }
   // In someone's own browser the keeper has to be told about a tab that the session itself opened.
   watch() {
@@ -318,7 +337,11 @@ class Session {
     const t = ((this.send(['tab', 'list']).data || {}).tabs || []).find((x) => x.active);
     if (t && t.targetId) k.watch(t.targetId);
   }
-  unwatch() { if (this.rec.keeper) new dialogs.Keeper(this.rec.keeper).stop(); this.rec.keeper = null; }
+  unwatch() {
+    if (this.rec.keeper) new dialogs.Keeper(this.rec.keeper).stop();
+    if (this.rec.lostDir) fs.rmSync(this.rec.lostDir, { recursive: true, force: true });
+    this.rec.keeper = null; this.rec.lostDir = null; this.rec.lostWait = null;
+  }
   // A dialog that is still open when the session ends is dismissed; its page is going away.
   dismissAll() { for (let i = 0; i < 20 && this.keeper() && this.keeper().open(); i++) { try { this.answer(false); } catch (e) { if (!e.dialogOpened) return; } } }
 

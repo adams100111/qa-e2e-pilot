@@ -337,7 +337,10 @@ if not isinstance(ev, str) or len(ev) == 0:
   # checkpoint.sh sets QA_JOURNAL_STARTED_LATE when it opens the journal of a run that was under way.
   local owner=""
   [[ -f "${QA_BASE}/.session-owner" ]] && IFS= read -r owner < "${QA_BASE}/.session-owner"
-  if [[ -z "$child" ]] && [[ "$owner" != "$run_id" || ! -s "$file" ]] && command -v node >/dev/null 2>&1; then
+  # A note in a run that has reached its report is no browser work: it takes nothing from the active run.
+  local over=""
+  [[ -n "$owner" && "$owner" != "$run_id" && -s "$file" ]] && grep -Eq '"phase": ?"report"' "$file" && over=1
+  if [[ -z "$child" && -z "$over" ]] && [[ "$owner" != "$run_id" || ! -s "$file" ]] && command -v node >/dev/null 2>&1; then
     local here="${BASH_SOURCE[0]%/*}" late="" fresh=""
     [[ -s "$file" ]] || fresh="--fresh"   # also when a run is started again under the same id
     [[ "$here" == "${BASH_SOURCE[0]}" ]] && here="."
@@ -348,7 +351,7 @@ if not isinstance(ev, str) or len(ev) == 0:
 
   local lib="${BASH_SOURCE[0]%/*}"; [[ "$lib" == "${BASH_SOURCE[0]}" ]] && lib="."; lib="${lib}/../../../scripts"
   # shellcheck source=/dev/null
-  if [[ -n "${CLAUDE_CODE_SESSION_ID:-}" && -f "${lib}/run-owner.sh" ]]; then ( . "${lib}/run-owner.sh"; owner_session "$run_id" ) || true; fi
+  if [[ -z "$over" && -n "${CLAUDE_CODE_SESSION_ID:-}" && -f "${lib}/run-owner.sh" ]]; then ( . "${lib}/run-owner.sh"; owner_session "$run_id" ) || true; fi
 
   local now
   now="$(ts)"

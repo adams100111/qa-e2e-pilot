@@ -203,7 +203,7 @@ main() {
   # This hook sees every Bash call: leave at once when it cannot concern the browser.
   case "$input" in
     *agent-browser*|*browser_*) ;;
-    *) return 0 ;;
+    *) owner_is_engine "$input" || return 0 ;;
   esac
 
   if has_jq; then
@@ -237,6 +237,7 @@ main() {
     fi
     RUN="$(owner_resolve "$sid" "$agent")"
     if [[ "$tool_name" == "Bash" ]]; then
+      owner_is_engine "$tool_input" && owner_before "$sid" "$agent"
       own_browser_gate "$sid" "$agent" "$tool_input"
     else
       page_gate "$sid"

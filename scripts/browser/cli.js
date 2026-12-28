@@ -156,10 +156,26 @@ function navigate(s, args, run) {
     return { text: (left ? left + '\n' : '') + text, note: locked(run, () => record(run, 'agent-browser', 'browser_navigate', args, text)) };
   }
   after(s, '');
-  const seen = caps.browser_network_requests(s, {});
+  let seen;
+  try { seen = caps.browser_network_requests(s, {}); } catch (e) { // the page did load: record that, and read the rest later
+    s.rec.owed = true;
+    const open = e.dialogOpened ? '\n' + e.message : '';
+    const note = locked(run, () => record(run, 'agent-browser', 'browser_navigate', args, text + open));
+    if (!e.dialogOpened) throw e;
+    return { text: (left ? left + '\n' : '') + text + open, note };
+  }
   const note = locked(run, () => { record(run, 'agent-browser', 'browser_navigate', args, text); return record(run, 'agent-browser', 'browser_network_requests', {}, seen); });
   const bad = seen.split('\n').filter((l) => /=> \[(FAILED|[45]\d\d)\]/.test(l));
   return { text: (left ? left + '\n' : '') + text + (bad.length ? '\nFailed requests while loading:\n' + bad.join('\n') : ''), note };
+}
+// The load window of a page whose loading a dialog interrupted: read as soon as nothing is open.
+function loaded(s, run) {
+  if (!s.rec.owed || !s.rec.open || s.rec.dialog) return '';
+  let seen; try { seen = caps.browser_network_requests(s, {}); } catch (e) { return ''; } // still owed
+  s.rec.owed = false;
+  locked(run, () => record(run, 'agent-browser', 'browser_network_requests', {}, seen));
+  const bad = seen.split('\n').filter((l) => /=> \[(FAILED|[45]\d\d)\]/.test(l));
+  return bad.length ? '\nFailed requests while loading:\n' + bad.join('\n') : '';
 }
 // What went wrong on a page since it was last read. Recorded before the page is left, and shown.
 function recordLate(s, run) {
@@ -315,7 +331,7 @@ async function main() {
       if (keeper.open()) s.rec.dialog = true;
       else if (s.rec.dialog && o.verb !== 'browser_handle_dialog') s.rec.dialog = false;
     }
-    if (s.rec.waiting && !(keeper && keeper.open())) s.finish();
+    if (!(keeper && keeper.open())) { s.salvage(); if (s.rec.waiting) s.finish(); if (s.rec.open && !s.rec.dialog) s.settleClaims(); }
     if (s.rec.open && !(keeper && s.rec.dialog) && !s.alive()) recover(s, run);
     if (s.rec.open && !s.rec.dialog) s.keep();
     if (!s.rec.open && o.verb !== 'browser_navigate' && o.verb !== 'browser_close') throw new DriverError('no page is open in this session. Start with browser_navigate.');
@@ -327,6 +343,7 @@ async function main() {
       process.stdout.write(path.relative(process.cwd(), p) + '\n'); return;
     }
 
+    if (o.verb === 'browser_navigate') loaded(s, run);
     if (o.verb === 'browser_navigate') locked(run, () => gate(o.verb, args)); else gate(o.verb, args);
     if (o.verb === 'browser_navigate') {
       const n = navigate(s, args, run);
@@ -352,12 +369,7 @@ async function main() {
     } else text = caps[o.verb](s, args);
     const note = locked(run, () => record(run, driver, o.verb, args, text));
     if (left) text = left + '\n' + text;
-    if (s.rec.owed && s.rec.open && !s.rec.dialog) { // the page finished loading after its dialog
-      const seen = caps.browser_network_requests(s, {}); s.rec.owed = false;
-      locked(run, () => record(run, 'agent-browser', 'browser_network_requests', {}, seen));
-      const bad = seen.split('\n').filter((l) => /=> \[(FAILED|[45]\d\d)\]/.test(l));
-      if (bad.length) text += '\nFailed requests while loading:\n' + bad.join('\n');
-    }
+    text += loaded(s, run);
     current(s);
     process.stdout.write(text + '\n' + (note ? '\n[qa] ' + note + '\n' : ''));
   } catch (e) {
