@@ -295,6 +295,15 @@ journal_append() {
   local dir
   dir="$(dirname "$file")"
 
+  # Values that were typed as secrets in this run never reach the journal (scripts/browser/secrets.js).
+  if [[ -f "${QA_BASE}/${run_id}/.browser-secrets" ]]; then
+    local lib="${BASH_SOURCE[0]%/*}" clean=""
+    [[ "$lib" == "${BASH_SOURCE[0]}" ]] && lib="."
+    clean="$(printf '%s' "$event_json" | node "${lib}/../../../scripts/browser/secrets.js" scrub "${QA_BASE}/${run_id}" other)" && [[ -n "$clean" ]] \
+      || die "journal_append: the event could not be checked for secrets typed in this run, so it was not written."
+    event_json="$clean"
+  fi
+
   local line
   if has_jq; then
     # `jq -e` alone is not enough: under multi-value / trailing-content

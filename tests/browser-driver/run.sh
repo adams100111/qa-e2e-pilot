@@ -5,29 +5,17 @@
 set -uo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"; ROOT="$(cd "$HERE/../.." && pwd)"
 B="$ROOT/scripts/browser.sh"
-PASS=0; FAIL=0
-check() { if [[ "$2" == "$3" ]]; then echo "ok   - $1"; PASS=$((PASS+1)); else echo "FAIL - $1 (got '$2' want '$3')"; FAIL=$((FAIL+1)); fi; }
-contains() { if [[ "$2" == *"$3"* ]]; then echo "ok   - $1"; PASS=$((PASS+1)); else echo "FAIL - $1 (expected '${2:0:600}' to contain '$3')"; FAIL=$((FAIL+1)); fi; }
-not_contains() { if [[ "$2" != *"$3"* ]]; then echo "ok   - $1"; PASS=$((PASS+1)); else echo "FAIL - $1 (expected '${2:0:600}' NOT to contain '$3')"; FAIL=$((FAIL+1)); fi; }
-WORK="$(mktemp -d)"; trap 'rm -rf "$WORK"' EXIT
-export HOME="$WORK/home" FAKE_AB_DIR="$WORK/fake" QA_BROWSER_SETTLE_MS=0
-unset AGENT_BROWSER_SESSION QA_RUN_ID QA_BROWSER_LANE 2>/dev/null || true
-mkdir -p "$HOME" "$WORK/bin"; ln -s "$HERE/fake-agent-browser.js" "$WORK/bin/agent-browser"
-export QA_BROWSER_TEST=1 QA_BROWSER_BIN="$WORK/bin/agent-browser"
+# The parts do not depend on each other, so they run side by side.
+if [[ $# -eq 0 ]]; then
+  OUTS="$(mktemp -d)"; trap 'rm -rf "$OUTS"' EXIT; rc=0; pids=""
+  for part in 1 2 3 4; do bash "$HERE/run.sh" "$part" > "$OUTS/$part" 2>&1 & pids="$pids $!"; done
+  for pid in $pids; do wait "$pid" || rc=1; done
+  cat "$OUTS"/[1-4]; exit "$rc"
+fi
+PART="$1"
+. "$HERE/lib.sh"
 
-fresh() { # a new project with an active run r1
-  rm -rf "$WORK/p" "$FAKE_AB_DIR"; mkdir -p "$WORK/p/.qa/runs/r1" "$FAKE_AB_DIR"
-  echo r1 > "$WORK/p/.qa/runs/latest"
-  local cfg='{"baseUrl":"http://app.test","browser":{"driver":"both"}}'
-  [[ $# -gt 0 ]] && cfg="$1"
-  printf '%s' "$cfg" > "$WORK/p/.qa/config.json"
-}
-b() { ( cd "$WORK/p" && bash "$B" "$@" 2>&1 ); }
-bin() { local in="$1"; shift; ( cd "$WORK/p" && printf '%s' "$in" | bash "$B" "$@" 2>&1 ); }
-calls() { jq -r "$1" "$FAKE_AB_DIR/calls.ndjson" 2>/dev/null; }
-TS() { cat "$WORK/p/.qa/runs/r1/toolstream.jsonl" 2>/dev/null; }
-last() { TS | tail -n1 | jq -r "$1"; }
-
+if [[ "$PART" == 1 ]]; then
 # --- navigate: launch flags, session name, event ---------------------------
 fresh
 OUT="$(b browser_navigate '{"url":"http://app.test/x"}')"; check "navigate exits 0" "$?" 0
@@ -47,7 +35,6 @@ check "a personal config file is replaced by an empty one" "$(calls .config | so
 check "AGENT_BROWSER_OBSERVE is not passed on" "$(calls 'select(.observe!=null).cmd')" ""
 
 # --- load window: every navigation records its own read ------------------------
-tools() { TS | jq -r '.tool|sub("agent-browser__browser_";"")' | tr '\n' ' '; }
 fresh; b browser_navigate '{"url":"http://app.test/1"}' >/dev/null
 check "a navigation and its load window are one pair" "$(tools)" "navigate network_requests "
 b browser_navigate '{"url":"http://app.test/2"}' >/dev/null; check "so the next navigation is allowed" "$?" 0
@@ -109,6 +96,7 @@ echo '{"click":"Element is disabled"}' > "$FAKE_AB_DIR/fail.json"; N="$(TS | wc 
 OUT="$(b browser_click '{"target":"#x"}')"; check "a failed act exits 1" "$?" 1; contains "the driver's error is shown" "$OUT" "Element is disabled"
 check "a failed act is not recorded as done" "$(TS | wc -l)" "$N"
 
+elif [[ "$PART" == 2 ]]; then
 # --- refusals ----------------------------------------------------------------
 fresh; b browser_navigate '{"url":"http://app.test/1"}' >/dev/null; rm -f "$FAKE_AB_DIR/calls.ndjson"
 for x in 'browser_run_code_unsafe {}' 'browser_route {}' 'close {"all":true}' 'install' 'upgrade' 'doctor --fix' 'batch []' 'snapshot -i'; do
@@ -170,6 +158,7 @@ contains "full page flag" "$(calls 'select(.cmd=="screenshot").rest|join(" ")')"
 check "the hook hashes the file" "$(last '.screenshot.sha256|length')" "64"
 check "the hash is the file's" "$(last .screenshot.sha256)" "$(sha256sum "$WORK/p/.qa/runs/r1/evidence/C1/after.png" | cut -d' ' -f1)"
 
+elif [[ "$PART" == 3 ]]; then
 # --- sessions ----------------------------------------------------------------
 fresh; echo '{}' > "$WORK/p/admin.json"
 b open-session --state admin.json >/dev/null; b browser_navigate '{"url":"http://app.test/1"}' >/dev/null
@@ -241,6 +230,7 @@ fresh; b browser_navigate '{"url":"http://app.test/1"}' >/dev/null
 OUT="$(b save-state --out .qa/auth/s.json)"; contains "save-state prints the file" "$OUT" ".qa/auth/s.json"
 touch "$FAKE_AB_DIR/encrypt"; OUT="$(b save-state --out .qa/auth/t.json)"; contains "an encrypted file is reported by its real name" "$OUT" ".qa/auth/t.json.enc"
 
+elif [[ "$PART" == 4 ]]; then
 # --- driver choice -----------------------------------------------------------
 fresh '{"baseUrl":"http://app.test","browser":{"driver":"playwright"}}'
 OUT="$(b browser_click '{"target":"#a"}')"; check "playwright mode refuses the command (4)" "$?" 4; contains "and points to the MCP tools" "$OUT" "Playwright MCP"
@@ -250,7 +240,6 @@ contains "driver prints the choice" "$(b driver)" '"driver":"agent-browser"'
 
 # --- review findings -----------------------------------------------------------
 Z="$WORK/p/.qa/runs/r1"
-reqs() { jq -cn --argjson a "$1" --argjson b "$2" '[range($a;$b)|{method:"GET",url:"http://app.test/\(.)",status:200,resourceType:"Fetch",requestId:"Q\(.)"}]'; }
 fresh; reqs 0 1300 > "$FAKE_AB_DIR/requests.json"; b browser_navigate '{"url":"http://app.test/1"}' >/dev/null
 { reqs 1 1300; echo '[{"method":"GET","url":"http://app.test/bad","status":503,"resourceType":"Fetch","requestId":"NEW"}]'; } | jq -sc add > "$FAKE_AB_DIR/requests.json"
 OUT="$(b browser_network_requests '{}')"; contains "a failure is seen once the request list is full" "$OUT" "/bad => [503]"
@@ -313,4 +302,6 @@ check "and still closes the others" "$(jq -r 'length' "$FAKE_AB_DIR/sessions.jso
 fresh '{"browser":{"driver":"both"},"drivers":[{"id":"mine","cdpEndpoint":"http://localhost:9333"}]}'; echo '{}' > "$WORK/p/admin.json"
 b open-session --state admin.json >/dev/null; check "a saved sign-in is not silently ignored on a person's own browser" "$?" 2
 
-echo; echo "browser-driver: $PASS passed, $FAIL failed"; [[ "$FAIL" -eq 0 ]]
+fi
+
+echo; echo "browser-driver [part $PART]: $PASS passed, $FAIL failed"; [[ "$FAIL" -eq 0 ]]

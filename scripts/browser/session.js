@@ -22,6 +22,7 @@ const path = require('path');
 const crypto = require('crypto');
 const { spawnSync } = require('child_process');
 const { maskPairs, maskUrl } = require('./mask.js');
+const { scrub } = require('./secrets.js');
 
 // The daemon's log names some commands differently.
 const LOGGED = { eval: 'evaluate', open: 'navigate' };
@@ -174,8 +175,8 @@ class Session {
           const i = calls.findIndex((x) => x.seq === null && String(s.command).split(' ')[0] === x.verb);
           if (i >= 0) c = calls.splice(i, 1)[0];
         }
-        const step = { command: maskPairs(s.command), url: maskUrl(s.url), ok: s.ok, ours: !!c };
-        if (c && c.payload !== undefined) step.payload = c.payload;
+        const step = { command: scrub(this.dir, maskPairs(s.command), 'other'), url: scrub(this.dir, maskUrl(s.url), 'other'), ok: s.ok, ours: !!c };
+        if (c && c.payload !== undefined) step.payload = typeof c.payload === 'string' ? scrub(this.dir, c.payload, 'other') : c.payload;
         doc.steps.push(step);
       }
       calls = calls.filter((c) => c.seq === null || c.seq > upTo);

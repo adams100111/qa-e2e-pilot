@@ -31,6 +31,8 @@ for t in bash sh env cat curl jq grep sed awk find head seq tr mkdir dirname bas
   p="$(command -v "$t")" && ln -s "$p" "$TOOLS/$t"
 done
 cp -P "$TOOLS"/* "$NONODE/"; rm "$NONODE/node"
+# agent-browser needs Node 22. The suite uses fakes, so it also runs where Node is older, as in CI.
+export QA_BROWSER_TEST=1 QA_BROWSER_NODE_VERSION=22.0.0
 export LOG="$WORK/log"; : > "$LOG"
 fake() { printf '#!/usr/bin/env bash\necho "%s :: $*" >> "$LOG"\n%s\n' "$1" "$2" > "$BIN/$1"; chmod +x "$BIN/$1"; }
 fake npm 'echo "npm error E404 registry says no" >&2; exit 1'

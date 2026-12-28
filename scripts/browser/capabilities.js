@@ -9,6 +9,7 @@ const path = require('path');
 const vm = require('vm');
 const { DriverError } = require('./session.js');
 const { isSecret, maskUrl, maskBody } = require('./mask.js');
+const secrets = require('./secrets.js');
 
 const refuse = (m) => { throw new DriverError(m, 2); };
 const FALLBACK = new Set(['browser_drop']);
@@ -26,8 +27,14 @@ function target(a, name) {
   return t;
 }
 
-// text/value, or the name of an environment variable that holds it (for secrets)
+// text/value, or for secrets the name of an environment variable or a file that holds it
 function value(a, key) {
+  const file = a[key + 'File'];
+  if (file !== undefined) {
+    let text; try { text = fs.readFileSync(str(file, key + 'File'), 'utf8').replace(/\r?\n$/, ''); } catch (e) { if (e instanceof DriverError) throw e; refuse('"' + key + 'File" could not be read: ' + e.message); }
+    if (!text) refuse('the file ' + file + ' is empty');
+    return { text, secret: true };
+  }
   const envKey = a[key + 'Env'];
   if (envKey !== undefined) {
     if (!process.env[envKey]) refuse('the environment variable ' + envKey + ' is not set');
@@ -44,9 +51,19 @@ function fieldIsSecret(s, sel) {
   return s.batch(FIELD_ATTRS.map((n) => ['get', 'attr', sel, n])).some((r) => r.success && r.result && isSecret(r.result.value || ''));
 }
 
-function putText(s, verb, sel, v) {
-  if (!v.secret) return s.send([verb, sel, '--', v.text]);
-  const row = s.batch([[verb, sel, '--', v.text]])[0];
+// What is recorded about a typed value: nothing when it is a secret or came through standard input,
+// where nobody can say what it is. It is remembered first, so it cannot reach the record another way.
+function keepOut(s, holder, v) {
+  if (!v.secret && !s.stdin) return;
+  holder.__secret = true;
+  if (!v.text) return;
+  try { s.remember(() => secrets.learn(s.dir, [v.text], v.secret ? 'secret' : 'typed')); } catch (e) { throw new DriverError('nothing was typed: the value could not be kept out of the record (' + e.message + ')'); }
+  v.hidden = true;
+}
+function putText(s, verb, sel, v) { return put(s, verb === 'select' ? ['select', '--', sel, v.text] : [verb, sel, '--', v.text], v); }
+function put(s, cmd, v) {
+  if (!v.hidden) return s.send(cmd);
+  const row = s.batch([cmd])[0];
   if (!row || !row.success) throw new DriverError(String((row && row.error) || 'the field could not be filled').split(v.text).join('<redacted>'));
 }
 
@@ -166,7 +183,7 @@ const caps = {
   browser_type(s, a) {
     const sel = target(a), v = value(a, 'text');
     if (fieldIsSecret(s, sel)) v.secret = true;
-    if (v.secret) a.__secret = true;
+    keepOut(s, a, v);
     s.rec.marks.act = mark(requests(s));
     putText(s, a.slowly ? 'type' : 'fill', sel, v);
     let r;
@@ -180,10 +197,10 @@ const caps = {
     const filled = [];
     for (const p of plan) { try {
       if (p.type === 'checkbox' || p.type === 'radio') s.send([/^(true|1|on|yes|checked)$/i.test(p.v.text) ? 'check' : 'uncheck', p.sel]);
-      else if (p.type === 'combobox') s.send(['select', '--', p.sel, p.v.text]);
+      else if (p.type === 'combobox') { keepOut(s, p.f, p.v); putText(s, 'select', p.sel, p.v); }
       else {
         if (fieldIsSecret(s, p.sel)) p.v.secret = true;
-        if (p.v.secret) p.f.__secret = true;
+        keepOut(s, p.f, p.v);
         putText(s, 'fill', p.sel, p.v);
       }
       filled.push(p.f);

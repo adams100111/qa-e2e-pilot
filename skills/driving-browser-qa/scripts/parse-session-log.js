@@ -192,6 +192,14 @@ function unquoteEvaluateArgs(code) {
     function (m, fn, sq, dq) { return '.' + fn + '(' + decodeJsString(sq !== undefined ? sq : dq); });
 }
 
+// The text typed into a password-like field is not evidence and must not be copied out of the log.
+const SECRET_FIELD = /pass(word|wd|code|phrase)|\bpwd\b|secret|token|\botp\b|\bpin\b|\bcv[vc]\b|credential|api[\s_-]?key|private[\s_-]?key|access[\s_-]?key|security code|one[\s-]time/i;
+function maskTyped(code) {
+  return String(code).replace(/\.(fill|type|pressSequentially)\(\s*(?:'(?:[^'\\]|\\[\s\S])*'|"(?:[^"\\]|\\[\s\S])*"|`(?:[^`\\]|\\[\s\S])*`)/g, function (m, fn, at, all) {
+    return SECRET_FIELD.test(all.slice(all.lastIndexOf('await ', at) + 1, at)) ? '.' + fn + "('<redacted>'" : m;
+  });
+}
+
 // Classify one Playwright code snippet into a behavior class + mutating flag.
 function classify(code) {
   const c = String(code || '');
@@ -260,7 +268,7 @@ function parse(md) {
     let code = '';
     try { const obj = JSON.parse(m[1]); code = typeof obj.code === 'string' ? obj.code : ''; }
     catch (e) { continue; }
-    if (code.trim()) calls.push(classify(code));
+    if (code.trim()) calls.push(classify(maskTyped(code)));
   }
   return calls;
 }

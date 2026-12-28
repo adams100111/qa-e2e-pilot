@@ -15,7 +15,8 @@
 #
 # Arguments use the Playwright MCP names (target, element, text, function, url, ...). A target is a
 # snapshot ref (e5 or @e5) or a CSS selector. Secrets: give textEnv/valueEnv (an environment variable
-# name) instead of text/value.
+# name) or textFile/valueFile (a file that holds only the value) instead of text/value. Text that comes
+# through '-' is masked in the record as well.
 #
 # EXIT 0 done · 1 the act failed · 2 refused by a rule or a gate · 3 no free session slot · 4 driver unavailable
 #

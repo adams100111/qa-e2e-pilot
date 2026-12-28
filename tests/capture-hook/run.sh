@@ -764,7 +764,10 @@ done
 cmdline "curl http://h/before; printf '%s' '{\"target\":\"#kept\",\"text\":\"S3CRET\"}' | bash s/browser.sh browser_type -; grep 'also kept' f"; not_contains "JSON given to printf loses its typed value" "$CL" "S3CRET"
 for K in http://h/before '#kept' 'also kept'; do contains "but not $K" "$CL" "$K"; done
 S0=$SECONDS; node -e 'const {maskCommand,maskBody}=require(process.argv[1]);maskCommand("browser.sh \"text\":\""+"\\\\\"".repeat(100000));maskCommand("\\".repeat(200000));maskCommand("x | browser.sh browser_type - ".repeat(10000));maskCommand("{ (".repeat(50000)+"| browser_type -");maskCommand(" $(browser.sh browser_type -) ".repeat(7000));maskCommand(" $(browser.sh browser_type -) ".repeat(190)+"x (".repeat(60000));maskBody("name=\"a\"\r\n".repeat(20000))' "$ROOT/scripts/browser/mask.js"; check "masking long input is quick" "$(( SECONDS - S0 < 5 ))" "1"
+# Playwright: a password typed through the MCP tool is taken out of the commands around it as well
+pw_run() { ( cd "$WORK" && export HOME="$WORK/h"; mkdir -p "$HOME"; jq -cn '{tool_name:"Bash",tool_input:{command:"echo MCP-s3cret > pw"},tool_response:{stdout:"ok"}}' | bash "$HOOK"; jq -cn '{tool_name:"mcp__plugin_playwright_playwright__browser_type",tool_input:{element:"Password",target:"e4",text:"MCP-s3cret"},tool_response:[{type:"text",text:"ok"}]}' | bash "$HOOK"; jq -cn '{tool_name:"Bash",tool_input:{command:"cat pw"},tool_response:{stdout:"MCP-s3cret"}}' | bash "$HOOK" ) >/dev/null 2>&1; }
+N0="$(jq -s length "$(TF)")"; pw_run; not_contains "a secret typed with Playwright is in no command or output" "$(cat "$(TF)")" "MCP-s3cret"; check "and all three calls are recorded" "$(( $(jq -s length "$(TF)") - N0 ))" "3"; rm -f "$(dirname "$(TF)")/.browser-secrets"
 check "an oversized call is still recorded" "$(grep -c mcp__pw__browser_evaluate "$(TF)")" "1"
-check "browser.sh calls are still listed" "$(jq -rs '[.[]|select(.tool=="Bash")]|length' "$(TF)")" "28"
+check "browser.sh calls are still listed" "$(jq -rs '[.[]|select(.tool=="Bash")]|length' "$(TF)")" "30"
 
 echo "---"; echo "PASS=$PASS FAIL=$FAIL"; [[ "$FAIL" -eq 0 ]]

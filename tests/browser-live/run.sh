@@ -77,6 +77,9 @@ b close-run >/dev/null; cfg true; b browser_navigate "{\"url\":\"$U/\"}" >/dev/n
 mut() { node "$SK/driving-browser-qa/scripts/parse-session-log.js" "$(b session-log | jq -r .path)" | jq -r '[.[]|select(.mutating and .class!="human-path")]|length'; }
 check "own acts are all accounted for" "$(mut)" "0"
 "$AB" --session "$S" click '#later' >/dev/null 2>&1; check "an act made around the command is caught" "$(mut)" "1"
+cp .qa/runs/latest latest.keep; printf 'Live-F1le s3cret\n' > pw.txt; b browser_type "{\"target\":\"$REF\",\"textFile\":\"pw.txt\"}" >/dev/null; b session-log >/dev/null
+jq -cn '{tool_name:"Bash",tool_input:{command:"cat pw.txt"},tool_response:{stdout:"Live-F1le s3cret"}}' | bash "$ROOT/scripts/capture-hook.sh" >/dev/null 2>&1
+check "a password from a file is in no run file" "$(cat .qa/runs/"$RUN"/*.json* | grep -c 'Live-F1le')" "0"
 check "typed password is in no run file" "$(cat .qa/runs/"$RUN"/*.json* | grep -c s3cr3t-typed)" "0"
 b close-run >/dev/null
 

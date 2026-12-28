@@ -123,10 +123,11 @@ CL
 }
 # js <expression using m, cfg, env> [cfg json overrides] [NAME=value ...] — env is built from
 # scratch, so nothing leaks in from the caller.
+# agent-browser needs Node 22. These are fakes, so the suite also runs where Node is older, as in CI.
 js() {
   local expr="$1" over="${2:-{\}}"; shift; [ $# -gt 0 ] && shift
   ( cd "$C/proj" && env -i PATH="$BIN:$TOOLS" HOME="$C/home" LOG="$LOG" CASE="$C" NATIVE_PKG="$NATIVE_PKG" \
-    QA_BROWSER_HOME="$KIT" TMPDIR="$C" QA_BROWSER_TEST=1 QA_BROWSER_SYSROOT="$C/sys" "$@" node -e '
+    QA_BROWSER_HOME="$KIT" TMPDIR="$C" QA_BROWSER_TEST=1 QA_BROWSER_NODE_VERSION=22.0.0 QA_BROWSER_SYSROOT="$C/sys" "$@" node -e '
     const m = require(process.argv[1]); const env = process.env;
     const cfg = Object.assign({ driver: "both", source: "config", notice: null, autoInstall: true,
       agentBrowserPath: "", cdpEndpoint: null }, JSON.parse(process.argv[2]));

@@ -85,7 +85,7 @@ function gate(cap, args) {
 // Never let a typed secret out of this process: neither to the recorder nor to the terminal.
 function forRecord(cap, args) {
   const a = JSON.parse(JSON.stringify(args));
-  const hide = (o, key) => { if (o.__secret || o[key + 'Env'] !== undefined) o[key] = '<redacted>'; delete o.__secret; };
+  const hide = (o, key) => { if (o.__secret || o[key + 'Env'] !== undefined || o[key + 'File'] !== undefined) o[key] = '<redacted>'; delete o.__secret; };
   if (cap === 'browser_type') hide(a, 'text');
   if (cap === 'browser_fill_form') (a.fields || []).forEach((f) => hide(f, 'value'));
   return a;
@@ -255,6 +255,7 @@ async function main() {
     const headed = !!(s.next || s.rec).headed;
     const b = bins[headed] = bins[headed] || binary(cfg, headed);
     s.bin = b.path; s.extraEnv = b.env;
+    s.stdin = o.json === '-'; s.remember = (fn) => locked(run, fn);
     // Someone's own browser is used only when it is the project's first driver or was asked for.
     if (cfg.attach || (s.next || s.rec).attach) {
       if (!cfg.cdpEndpoint) refuse('no driver in drivers[] attaches to an open browser');

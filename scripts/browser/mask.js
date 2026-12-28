@@ -87,7 +87,7 @@ function quotedParts(s) {
   return parts;
 }
 
-const KNOWN = new Set(['target', 'element', 'startTarget', 'endTarget', 'startElement', 'endElement', 'ref', 'selector', 'fields', 'name', 'type', 'url', 'key', 'text', 'textEnv', 'value', 'valueEnv', 'values', 'promptText', 'accept', 'paths', 'width', 'height', 'function', 'submit', 'slowly', 'time', 'textGone', 'button', 'doubleClick', 'modifiers', 'filename', 'fullPage', 'level', 'action', 'index']);
+const KNOWN = new Set(['target', 'element', 'startTarget', 'endTarget', 'startElement', 'endElement', 'ref', 'selector', 'fields', 'name', 'type', 'url', 'key', 'text', 'textEnv', 'textFile', 'value', 'valueEnv', 'valueFile', 'values', 'promptText', 'accept', 'paths', 'width', 'height', 'function', 'submit', 'slowly', 'time', 'textGone', 'button', 'doubleClick', 'modifiers', 'filename', 'fullPage', 'level', 'action', 'index']);
 // A call's own JSON: every key is one that a browser capability has, so its typed values can be found.
 const object = (text) => {
   const ok = (v) => !v || typeof v !== 'object' || (Array.isArray(v) ? v.every(ok) : Object.keys(v).every((k) => KNOWN.has(k) && ok(v[k])));

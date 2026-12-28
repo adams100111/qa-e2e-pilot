@@ -80,6 +80,14 @@ The full table is in `skills/driving-browser-qa/references/driver-capabilities.m
   `qa-verify` stays the authority.
 - **Proven on Claude Code only**, by one full run with each driver on the same eight criteria: same
   verdicts, and no pass overridden afterwards. A visible window (`--headed`) is tested with a stand-in only.
+- **Typed secrets** (`scripts/browser/secrets.js`): recognising a secret by the text of a command cannot
+  cover files and scripts, so the value itself is used. `browser.sh` remembers it as a keyed fingerprint
+  before typing it, and refuses to type it when it cannot. The writers of a run check their text against
+  the fingerprints and fail closed when these are missing. The fingerprints live outside the project,
+  readable by this user only: someone who has them could still guess a short secret such as a PIN.
+  Limits: a value that a command holds in pieces is not recognised; values under 4 characters are masked
+  in shell commands and their output only; evidence files written before the secret was typed for the
+  first time, and screenshots, are not changed.
 - **Not proven yet:** a full agent run on Codex, Pi or opencode. The installs are tested with a
   stand-in for agent-browser. The accuracy run in `docs/harness-adapters.md` is still manual.
 

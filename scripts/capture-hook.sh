@@ -605,6 +605,21 @@ print("true" if v else "false")
   local advisory=""
   advisory="$(detect_clock_advisory "$tool_name" "$tool_input" 2>/dev/null)" || advisory=""
 
+  # --- values typed as secrets in this run (scripts/browser/secrets.js), whatever file or script they
+  # came from, are taken out before anything else reads the call. When that cannot be checked, the call
+  # is recorded without its content. ---
+  local run_dir="${QA_BASE}/${run_id}"
+  if [[ -f "${run_dir}/.browser-secrets" ]]; then
+    local in_as="other" out_as="other" clean_in="" clean_out="" withheld="withheld: it could not be checked for secrets typed in this run"
+    [[ "$tool_name" == "Bash" ]] && in_as="command" out_as="output"
+    if clean_in="$(printf '%s' "$tool_input" | node "${ROOT}/scripts/browser/secrets.js" scrub "$run_dir" "$in_as")" && [[ -n "$clean_in" ]] \
+      && clean_out="$(printf '%s' "$tool_response" | node "${ROOT}/scripts/browser/secrets.js" scrub "$run_dir" "$out_as")" && [[ -n "$clean_out" ]]; then
+      tool_input="$clean_in"; tool_response="$clean_out"
+    else
+      tool_input="{\"_captureHookNote\":\"${withheld}\"}"; tool_response="\"${withheld}\""
+    fi
+  fi
+
   # --- redact Bash args; browser_type/browser_fill_form typed values (secret
   # fields + redactedKeys/secretPatterns, see header (c)); every other tool's
   # args are recorded in full. A redact failure never records the args
@@ -647,6 +662,11 @@ print("true" if v else "false")
     if [[ -n "$rb_args" && -n "$rb_secrets" ]]; then
       args_json="$rb_args"
       browser_secrets="$rb_secrets"
+      # typed with the Playwright tools: remember it, so no other call of the run records it either
+      if [[ "$rb_secrets" != "[]" ]] && command -v node >/dev/null 2>&1; then
+        printf '%s' "$rb_secrets" | node "${ROOT}/scripts/browser/secrets.js" learn "$run_dir" \
+          || warn "a typed secret could not be remembered, so other calls that hold it are not masked"
+      fi
     else
       warn "redact-browser failed for ${tool_name}, recording a placeholder instead of risking a typed secret"
       args_json='{"_captureHookNote":"redact failed; args withheld to avoid a potential unredacted secret"}'

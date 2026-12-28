@@ -22,7 +22,7 @@ SUITES=(
   census-adapters census-merge profile journeys data-policy checklist-ship-schema crawl-safety
   gate-oracle gate-state gate-data-policy verify-ship-gates ship-summary bug-export adjudication
   qa-dashboard
-  browser-config browser-install browser-driver browser-live
+  browser-config browser-install browser-driver browser-secrets browser-live
 )
 
 # SELF-CHECK on the enrolment surface itself. `scripts/check-suite-coverage.sh` already catches a

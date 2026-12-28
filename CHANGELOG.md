@@ -23,6 +23,11 @@ Design in [ADR-0038](./docs/adr/0038-browser-driver-layer.md).
   kit's own folder. `browser.autoInstall: false` prints the commands instead.
 - **Live gates and a live record on Codex, Pi and opencode** for agent-browser runs, with no hooks.
 - **The independent action log (Check 0) without setup** on agent-browser: `browser.sh session-log`.
+- **A typed secret stays out of the whole record, wherever it came from.** `textFile`/`valueFile` type a
+  value from a file, as `textEnv`/`valueEnv` do from a variable. Once a secret is typed, the kit takes it
+  out of every shell command and output, journal line, evidence file and bug of that run, also when it
+  was read from a file or built by a script, and blanks it in lines written before. Text that comes
+  through standard input is masked in the act and in shell commands.
 - **`browser.playwrightServer: "own"`** for a Playwright server that pre-flight cannot see, such as one
   given with `claude --mcp-config` in CI. Pre-flight then installs nothing and does not stop for it.
 - **Visible and attached browsers**: `open-session --headed` and `--attach`.

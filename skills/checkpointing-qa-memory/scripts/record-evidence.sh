@@ -1172,6 +1172,15 @@ main() {
   # Validate kind up front (also used to name the artifact for error text).
   artifact_for_kind "$kind" >/dev/null
 
+  # Values that were typed as secrets in this run never reach the evidence (scripts/browser/secrets.js).
+  if [[ -f "$(run_dir "$run_id")/.browser-secrets" ]]; then
+    local lib="${BASH_SOURCE[0]%/*}" given=$# item clean=()
+    [[ "$lib" == "${BASH_SOURCE[0]}" ]] && lib="."
+    while IFS= read -r -d '' item; do clean+=("$item"); done < <(node "${lib}/../../../scripts/browser/secrets.js" args "$(run_dir "$run_id")" "$@")
+    [[ "${#clean[@]}" -eq "$given" ]] || die "the evidence could not be checked for secrets typed in this run, so it was not recorded."
+    [[ "$given" -eq 0 ]] || set -- "${clean[@]}"
+  fi
+
   strip_persona "$@"
   set -- "${STRIPPED_ARGS[@]}"
 
