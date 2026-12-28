@@ -67,6 +67,7 @@ function put(s, cmd, v) {
   if (!row || !row.success) throw new DriverError(String((row && row.error) || 'the field could not be filled').split(v.text).join('<redacted>'));
 }
 
+const result = (data) => (data && data.result !== undefined ? JSON.stringify(data.result) : 'undefined');
 // What to run for a browser_evaluate payload: a function (called), an expression, or a function body.
 function script(src, sel) {
   const parses = (code) => { try { new vm.Script(code); return true; } catch (e) { return false; } };
@@ -115,8 +116,10 @@ function settle(s, reply) {
   const open = (what) => { s.rec.dialog = true; return [what + '. Answer it with browser_handle_dialog.']; };
   // While a dialog is open every other command waits, so nothing else is asked once one is known.
   if (reply && reply.data && reply.data.dialogOpened) return open(String(reply.warning || 'A dialog is open').split(' — ')[0]);
-  const d = s.send(['dialog', 'status']).data || {};
-  if (d.hasDialog) return open('A ' + d.type + ' dialog is open: "' + d.message + '"');
+  if (s.keeper()) { if (s.keeper().open()) return [s.dialogOpened().message]; } else {
+    const d = s.send(['dialog', 'status']).data || {};
+    if (d.hasDialog) return open('A ' + d.type + ' dialog is open: "' + d.message + '"');
+  }
   const max = Number(process.env.QA_BROWSER_SETTLE_MS === undefined ? 3000 : process.env.QA_BROWSER_SETTLE_MS);
   const until = Date.now() + max;
   if (max > 0) {
@@ -136,13 +139,17 @@ function settle(s, reply) {
 // Once an act was sent it happened, and it is recorded, even when the page cannot be read right after.
 function after(s, first, reply) {
   let notes;
-  try { notes = settle(s, reply); } catch (e) { notes = ['It was done, but the page could not be read afterwards (' + e.message + '). Look at the page before going on, and do not repeat the act.']; }
+  try { notes = settle(s, reply); } catch (e) { notes = e.dialogOpened ? [e.message] : ['It was done, but the page could not be read afterwards (' + e.message + '). Look at the page before going on, and do not repeat the act.']; }
   return [first].concat(notes).join('\n');
 }
 function act(s, args) {
   s.rec.marks.act = mark(requests(s));
   return after(s, 'Done', s.send(args));
 }
+// An act that a dialog left waiting (e.acted) is thrown up to cli.js, which records it once its reply says
+// that it was done (Session.finish). e.act is that act when it is not the whole call, e.done the part that is
+// certain, e.rest what was not begun.
+const waits = (e, more) => Object.assign(e, more);
 // Part of a form was filled before a field failed: keep what was done so it can be recorded.
 function partly(e, done) { const err = new DriverError(e.message, e.exit); err.done = done; return err; }
 
@@ -160,7 +167,7 @@ const caps = {
   },
   browser_navigate_back(s) {
     s.send(['back']);
-    s.rec.url = maskUrl((s.send(['get', 'url']).data || {}).url || s.rec.url);
+    try { s.rec.url = maskUrl((s.send(['get', 'url']).data || {}).url || s.rec.url); } catch (e) { if (e.dialogOpened) return 'Done\n' + e.message; throw e; }
     return 'Page: ' + s.rec.url;
   },
   browser_snapshot(s, a) {
@@ -185,9 +192,15 @@ const caps = {
     if (fieldIsSecret(s, sel)) v.secret = true;
     keepOut(s, a, v);
     s.rec.marks.act = mark(requests(s));
-    putText(s, a.slowly ? 'type' : 'fill', sel, v);
+    try { putText(s, a.slowly ? 'type' : 'fill', sel, v); } catch (e) {
+      if (e.acted && a.submit) waits(e, { act: { cap: 'browser_type', args: Object.assign({}, a, { submit: false }) }, rest: 'Enter was not pressed.' });
+      throw e;
+    }
     let r;
-    if (a.submit) { try { r = s.send(['press', 'Enter']); } catch (e) { throw partly(e, Object.assign({}, a, { submit: false })); } }
+    if (a.submit) { try { r = s.send(['press', 'Enter']); } catch (e) {
+      const typed = Object.assign({}, a, { submit: false });
+      throw e.acted ? waits(e, { done: typed, act: { cap: 'browser_press_key', args: { key: 'Enter' } } }) : partly(e, typed);
+    } }
     return after(s, 'Done', r);
   },
   browser_fill_form(s, a) {
@@ -205,6 +218,10 @@ const caps = {
       }
       filled.push(p.f);
     } catch (e) {
+      if (e.acted) {
+        const left = plan.slice(filled.length + 1).map((x) => x.f.name || x.sel);
+        throw waits(e, { done: filled.length ? Object.assign({}, a, { fields: filled }) : undefined, act: { cap: 'browser_fill_form', args: Object.assign({}, a, { fields: [p.f] }) }, rest: left.length ? 'These fields are not filled yet: ' + left.join(', ') + '.' : '' });
+      }
       if (!filled.length) throw e;
       e.message = 'field ' + (filled.length + 1) + ' (' + (p.f.name || p.sel) + ') failed: ' + e.message + '. The ' + filled.length + ' field(s) before it are filled and recorded.';
       throw partly(e, Object.assign({}, a, { fields: filled }));
@@ -231,6 +248,13 @@ const caps = {
   },
   browser_handle_dialog(s, a) {
     if (typeof a.accept !== 'boolean') refuse('"accept" must be true or false');
+    const first = a.accept ? 'Accepted' : 'Dismissed';
+    let note = null;
+    try { note = s.answer(a.accept, a.accept && a.promptText !== undefined ? String(a.promptText) : undefined); } catch (e) {
+      if (e.dialogOpened) return first + '\n' + e.message;
+      throw e;
+    }
+    if (note !== null) return after(s, first + (note ? '\n' + note : ''));
     try {
       if (a.accept) s.send(a.promptText === undefined ? ['dialog', 'accept'] : ['dialog', 'accept', '--', String(a.promptText)]);
       else s.send(['dialog', 'dismiss']);
@@ -240,16 +264,14 @@ const caps = {
       throw e;
     }
     s.rec.dialog = false;
-    return after(s, a.accept ? 'Accepted' : 'Dismissed');
+    return after(s, first);
   },
   browser_evaluate(s, a) {
     if (a.filename !== undefined) refuse('"filename" could not be read');
     const src = str(a.function !== undefined ? a.function : (a.code !== undefined ? a.code : a.expression), 'function');
     const t = a.target !== undefined ? a.target : (a.ref !== undefined ? a.ref : a.selector);
     if (t !== undefined && /^@?e\d+$/.test(t)) refuse('evaluate takes a CSS selector as its target, not a ref');
-    const r = s.send(['eval', '--stdin'], { input: script(src, t === undefined ? '' : target({ target: t })), payload: src });
-    const v = r.data ? r.data.result : undefined;
-    return v === undefined ? 'undefined' : JSON.stringify(v);
+    return result(s.send(['eval', '--stdin'], { input: script(src, t === undefined ? '' : target({ target: t })), payload: src }).data);
   },
   browser_wait_for(s, a) {
     const ms = (n) => String(Math.round(Number(n) * 1000));
@@ -335,7 +357,9 @@ const caps = {
     else if (a.action === 'close') s.send(a.index === undefined ? ['tab', 'close'] : ['tab', 'close', pick()]);
     else if (a.action === 'select') s.send(['tab', pick()]);
     else if (a.action !== 'list') refuse('"action" is list, new, close or select');
-    const now = tabs(), cur = now.find((t) => t.active);
+    let now;
+    try { if (a.action === 'new') s.watch(); now = tabs(); } catch (e) { if (e.dialogOpened && a.action !== 'list') return 'Done\n' + e.message; throw e; }
+    const cur = now.find((t) => t.active);
     if (cur && cur.url) s.rec.url = maskUrl(cur.url);
     return now.map((t, i) => i + ': ' + (t.active ? '(current) ' : '') + '[' + (t.title || '') + '](' + maskUrl(t.url) + ')').join('\n');
   },
@@ -354,4 +378,4 @@ function since(s, a, cmd, key, mark) {
 // Uncaught errors on this page that no recorded console read has shown yet.
 function unseenErrors(s) { return since(s, {}, 'errors', 'errors', 'errors').length > (s.rec.errSeen || 0); }
 
-module.exports = { caps, FALLBACK, after, target, requests, unseenFailures, unseenErrors };
+module.exports = { result, caps, FALLBACK, after, target, requests, unseenFailures, unseenErrors };

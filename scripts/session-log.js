@@ -3,7 +3,8 @@
  * session-log.js <run-id>            the Playwright session log (--save-session) that belongs to a run
  * session-log.js <run-id> --events   the calls in it that were made during the run, as toolstream events
  * session-log.js <run-id> --mark     this run is active from now on (--late: it already was for a while;
- *                                    --fresh: its journal begins here, so earlier marks are an earlier try's)
+ *                                    --fresh: its journal begins here, so earlier marks are an earlier try's;
+ *                                    --resumed: it was paused and goes on now)
  *
  * Used by session-preflight.sh, which derives the toolstream, and by checkpoint.sh, which says whether
  * there is a capture channel. One answer for both: when they differ, a run is called verified on a log
@@ -15,6 +16,11 @@
  * The stretch up to the next mark belongs to the run that was marked. A run whose journal was opened late
  * was active before its mark, so the stretch before it is of nobody, unless no other run was there at all.
  * When it cannot be told, nothing is accepted.
+ *
+ * TWO RUNS AT THE SAME TIME on one server cannot be told apart afterwards: a call in the log names neither
+ * its caller nor a time (measured on Playwright MCP 0.0.88), and both runs share one page. They show in the
+ * timeline: a run that journals again after another one, without /qa-resume, was never paused. Everything
+ * the others did since its last mark is then nobody's.
  *
  * QA_SESSION_LOG names the log. Otherwise it is the newest one under .playwright-mcp/ with a call in it.
  */
@@ -41,8 +47,8 @@ function marks() {
   for (const l of text.split('\n')) { if (!l) continue; try { const m = JSON.parse(l); if (m && m.run && m.logs) out.push(m); else out.push({ run: null, logs: {} }); } catch (e) { out.push({ run: null, logs: {} }); } }
   return out;
 }
-function mark(id, late, fresh) {
-  const m = { run: id, at: Date.now(), late, fresh, logs: {} };
+function mark(id, late, fresh, resumed) {
+  const m = { run: id, at: Date.now(), late, fresh, resumed, logs: {} };
   for (const p of logs()) m.logs[path.resolve(p)] = file(p).size;
   fs.mkdirSync(BASE, { recursive: true });
   fs.appendFileSync(MARKS, JSON.stringify(m) + '\n');
@@ -58,6 +64,18 @@ function began(id) {
   try { return fs.statSync(dir).mtimeMs; } catch (e) { return t; } // nothing in it yet
 }
 
+// Which marks begin a stretch that another run shared, and which run that was.
+function shared(all) {
+  const out = new Map();
+  all.forEach((m, i) => {
+    if (!m.run || m.resumed || m.fresh) return;
+    let last = i - 1; while (last >= 0 && all[last].run !== m.run) last--;
+    if (last >= 0) for (let j = last + 1; j < i; j++) out.set(j, m.run);
+  });
+  return out;
+}
+let mixed = false;
+
 // What was written to a log while the run was active, or null when that cannot be told.
 function part(id, p, explicit) {
   const full = path.resolve(p), st = file(p), all = marks();
@@ -70,18 +88,20 @@ function part(id, p, explicit) {
     // Nothing says when it began to use the log: take it whole, or up to the next run, if it was alone.
     if (!explicit) {
       if (st.mtimeMs < began(id) - 1000) return null; // some file systems keep whole seconds only
-      if (list(BASE).some((n) => n !== id && !all.some((m) => m.run === n) && times(path.join(BASE, n)).some((t) => t >= (st.birthtimeMs || 0)))) return null;
+      if (list(BASE).some((n) => n !== id && n[0] !== '.' && !all.some((m) => m.run === n) && times(path.join(BASE, n)).some((t) => t >= (st.birthtimeMs || 0)))) return null;
     }
     if (first < 0) return all.length ? null : fs.readFileSync(p, 'utf8');
   }
-  const bytes = fs.readFileSync(p);
+  const bytes = fs.readFileSync(p), both = shared(all);
   for (let i = Math.max(first, 0); i < all.length; i++) {
     if (all[i].run !== id) continue;
     let next = i + 1; while (next < all.length && all[next].run === id) next++;
     const from = i === 0 && all[0].late ? 0 : at(all[i]), to = next < all.length ? at(all[next]) : bytes.length;
     const lost = next < all.length && (all[next].late || !all[next].run); // the next one was here already
     if (!(from <= to && to <= bytes.length)) return null; // not the file that was marked
-    if (!lost) out += bytes.subarray(from, to).toString('utf8') + '\n';
+    let alone = true; for (let j = i; j < next; j++) if (both.has(j)) alone = false;
+    if (!alone && to > from) mixed = true;
+    if (!lost && alone) out += bytes.subarray(from, to).toString('utf8') + '\n';
     i = next - 1;
   }
   return out;
@@ -98,8 +118,12 @@ function resolve(id) {
 
 const [id, mode] = process.argv.slice(2);
 if (!id) { process.stderr.write('usage: session-log.js <run-id> [--events|--mark [--late] [--fresh]]\n'); process.exit(2); }
-if (mode === '--mark') mark(id, process.argv.includes('--late'), process.argv.includes('--fresh'));
+if (mode === '--mark') mark(id, process.argv.includes('--late'), process.argv.includes('--fresh'), process.argv.includes('--resumed'));
 else {
   const r = resolve(id);
+  // Also said by the other run, whose calls may be in a stretch that is nobody's.
+  if (mixed || [...shared(marks()).values()].includes(id)) {
+    process.stderr.write('Two runs worked at the same time on one Playwright server. Its log does not say which run made a call, so the calls made meanwhile count for neither. Use the agent-browser driver (browser.driver), which gives each run its own browser, or run one after the other; /qa-resume goes on with a paused run.\n');
+  }
   if (r) process.stdout.write(mode === '--events' ? r.events.map((e) => JSON.stringify(e) + '\n').join('') : r.path + '\n');
 }

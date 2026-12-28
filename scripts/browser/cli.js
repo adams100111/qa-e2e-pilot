@@ -9,7 +9,8 @@ const fs = require('fs');
 const path = require('path');
 const { spawnSync } = require('child_process');
 const { Session, DriverError } = require('./session.js');
-const { caps, FALLBACK, after, target, requests, unseenFailures, unseenErrors } = require('./capabilities.js');
+const { maskUrl } = require('./mask.js');
+const { caps, result, FALLBACK, after, target, requests, unseenFailures, unseenErrors } = require('./capabilities.js');
 const { resolveDriver } = require('./config.js');
 
 const SCRIPTS = path.join(__dirname, '..');
@@ -25,7 +26,7 @@ function parse(argv) {
   const o = { verb: argv[0] || '', json: undefined, flags: {} };
   for (let i = 1; i < argv.length; i++) {
     if (/^--(headed|attach)$/.test(argv[i])) o.flags[argv[i].slice(2)] = true;
-    else if (/^--(lane|state|out)$/.test(argv[i])) { if (argv[i + 1] === undefined) refuse(argv[i] + ' needs a value'); o.flags[argv[i].slice(2)] = argv[++i]; }
+    else if (/^--(lane|state|out|run)$/.test(argv[i])) { if (argv[i + 1] === undefined) refuse(argv[i] + ' needs a value'); o.flags[argv[i].slice(2)] = argv[++i]; }
     else if (o.json === undefined && !/^--/.test(argv[i])) o.json = argv[i];
     else if (o.verb in NEVER) continue;
     else refuse('unknown argument "' + argv[i] + '"');
@@ -33,9 +34,21 @@ function parse(argv) {
   return o;
 }
 
-function activeRun() {
-  let id = '';
-  try { id = fs.readFileSync('.qa/runs/latest', 'utf8').trim(); } catch (e) { /* no run */ }   // the hooks' own rule
+// The run this command is for: --run, else the run of this session, else the last one started. The rule of
+// scripts/run-owner.sh, except that a command cannot know which subagent calls it (block-hook.sh does).
+function activeRun(named) {
+  const base = '.qa/runs', read = (f) => { try { return fs.readFileSync(path.join(base, f), 'utf8').trim(); } catch (e) { return ''; } };
+  const sid = /^[A-Za-z0-9_][A-Za-z0-9_-]*$/.test(process.env.CLAUDE_CODE_SESSION_ID || '') ? process.env.CLAUDE_CODE_SESSION_ID : '';
+  let id = named || (sid && read('.callers/s-' + sid)) || '';
+  if (named && !/[\\/]|\.\.|^-|^\.+$/.test(named) && !fs.existsSync(path.join(base, named))) refuse('there is no run "' + named + '" in ' + base);
+  if (!id) {
+    id = read('latest');
+    let others = []; try { others = fs.readdirSync(path.join(base, '.callers')).filter((n) => /^s-[^.]+$/.test(n)); } catch (e) { /* none */ }
+    if (id && sid && others.some((n) => read('.callers/' + n) === id)) {
+      process.stderr.write('browser: run ' + id + ' belongs to another session, so this is not part of a run. For a run, add --run <run-id>.\n');
+      id = '';
+    }
+  }
   if (!id) return { id: 'no-run', dir: '.qa/browser' };       // e.g. an attended step outside a run
   if (/[\\/]|\.\.|^-|^\.+$/.test(id)) refuse('the run id "' + id + '" is not a simple name');
   return { id, dir: path.join('.qa/runs', id) };
@@ -65,8 +78,9 @@ function binary(cfg, headed) {
 
 // The hooks are always this kit's own, with their own settings: nothing in the caller's shell may
 // point them elsewhere or turn them off.
+let hookRun = '';
 function hook(name, event) {
-  const env = Object.assign({}, process.env, { CLAUDE_PLUGIN_ROOT: path.resolve(SCRIPTS, '..') });
+  const env = Object.assign({}, process.env, { CLAUDE_PLUGIN_ROOT: path.resolve(SCRIPTS, '..'), QA_HOOK_RUN: hookRun });
   for (const k of ['BASH_ENV', 'ENV', 'NODE_OPTIONS', 'QA_LOAD_WINDOW_STALE_MIN', 'QA_CAPTURE_RESPONSE_CAP']) delete env[k];
   return spawnSync('bash', [path.join(SCRIPTS, name)], { env, input: JSON.stringify(event), encoding: 'utf8', timeout: 60000, maxBuffer: 64 * 1024 * 1024 });
 }
@@ -139,10 +153,46 @@ function navigate(s, args, run) {
   const text = caps.browser_navigate(s, args);
   s.leaving = null;
   after(s, '');
-  const seen = caps.browser_network_requests(s, {});
+  let seen;
+  try { seen = caps.browser_network_requests(s, {}); } catch (e) { // the page did load: record that, and read the rest later
+    s.rec.owed = true;
+    const open = e.dialogOpened ? '\n' + e.message : '';
+    const note = locked(run, () => record(run, 'agent-browser', 'browser_navigate', args, text + open));
+    if (!e.dialogOpened) throw e;
+    return { text: (left ? left + '\n' : '') + text + open, note };
+  }
   const note = locked(run, () => { record(run, 'agent-browser', 'browser_navigate', args, text); return record(run, 'agent-browser', 'browser_network_requests', {}, seen); });
   const bad = seen.split('\n').filter((l) => /=> \[(FAILED|[45]\d\d)\]/.test(l));
   return { text: (left ? left + '\n' : '') + text + (bad.length ? '\nFailed requests while loading:\n' + bad.join('\n') : ''), note };
+}
+// An act that a dialog left waiting. What is certain is recorded now; the act itself when the dialog is
+// answered and its reply says that it was done.
+function wait(s, run, verb, args, e) {
+  if (e.done) locked(run, () => record(run, 'agent-browser', verb, e.done, 'Partly done: ' + e.message));
+  const act = e.act || { cap: verb, args };
+  s.rec.waiting.act = { cap: act.cap, args: forRecord(act.cap, act.args) };
+  if (e.rest) process.exitCode = 1;
+  return e.message + '\nWhether ' + act.cap + ' was done is known, and recorded, once the dialog is answered.' + (e.rest ? ' ' + e.rest : '');
+}
+function settled(s, run, act, data) {
+  let text = 'Done';
+  if (act.cap === 'browser_evaluate') text = result(data);
+  if (act.cap === 'browser_navigate') {
+    if (data && data.url) s.rec.url = maskUrl(data.url);
+    text = 'Page: ' + s.rec.url + '\nTitle: ' + ((data && data.title) || '');
+    s.rec.owed = true;                               // its load window is read next
+  }
+  locked(run, () => record(run, 'agent-browser', act.cap, act.args, text));
+  if (act.cap === 'browser_tabs') { try { s.watch(); } catch (e) { /* the page it opened shows a dialog of its own */ } }
+}
+// The load window of a page whose loading a dialog interrupted: read as soon as nothing is open.
+function loaded(s, run) {
+  if (!s.rec.owed || !s.rec.open || s.rec.dialog) return '';
+  let seen; try { seen = caps.browser_network_requests(s, {}); } catch (e) { return ''; } // still owed
+  s.rec.owed = false;
+  locked(run, () => record(run, 'agent-browser', 'browser_network_requests', {}, seen));
+  const bad = seen.split('\n').filter((l) => /=> \[(FAILED|[45]\d\d)\]/.test(l));
+  return bad.length ? '\nFailed requests while loading:\n' + bad.join('\n') : '';
 }
 // What went wrong on a page since it was last read. Recorded before the page is left, and shown.
 function recordLate(s, run) {
@@ -208,6 +258,7 @@ function current(s) {
 
 // Close a session after keeping what only it knows.
 function leave(s, run) {
+  if (s.rec.open) s.dismissAll();
   if (s.rec.open && s.alive()) { try { recordLate(s, run); } finally { s.close(); } return true; }
   return s.close();
 }
@@ -248,7 +299,8 @@ async function main() {
   }
   // Larger calls cannot be passed to the checks and the recorder whole.
   if (JSON.stringify(args).replace(/[^\x20-\x7e]/g, 'uuuuuu').length > 100000) refuse('the arguments are over 100 KB, too large to check and record');
-  const run = activeRun(), log = stepLog(run), bins = {};
+  const run = activeRun(o.flags.run || process.env.QA_RUN_ID), log = stepLog(run), bins = {};
+  hookRun = run.id === 'no-run' ? '-' : run.id;      // '-': outside a run, so nothing is recorded
   const session = (l) => {
     const s = new Session({ dir: run.dir, runId: run.id, lane: l, bin: '', stepLog: log });
     if (o.verb === 'open-session') Object.assign(s.rec.open ? s.next = {} : s.rec, { headed: !!o.flags.headed, attach: !!o.flags.attach });
@@ -256,6 +308,8 @@ async function main() {
     const b = bins[headed] = bins[headed] || binary(cfg, headed);
     s.bin = b.path; s.extraEnv = b.env;
     s.stdin = o.json === '-'; s.remember = (fn) => locked(run, fn);
+    s.onNote = (t) => process.stderr.write('[qa] ' + t + '\n');
+    s.onSettled = (act, data) => settled(s, run, act, data);
     // Someone's own browser is used only when it is the project's first driver or was asked for.
     if (cfg.attach || (s.next || s.rec).attach) {
       if (!cfg.cdpEndpoint) refuse('no driver in drivers[] attaches to an open browser');
@@ -291,9 +345,24 @@ async function main() {
       const count = require('../../skills/driving-browser-qa/scripts/parse-session-log.js').parse(fs.readFileSync(s.logFile, 'utf8')).length;
       process.stdout.write(JSON.stringify({ path: s.logFile, count }) + '\n'); return;
     }
-    if (s.rec.open && !s.alive()) recover(s, run);
+    const keeper = s.keeper();
+    if (keeper) { // a dialog can open, or close by itself, between two commands
+      if (keeper.open()) s.rec.dialog = true;
+      else if (s.rec.dialog && o.verb !== 'browser_handle_dialog') s.rec.dialog = false;
+    }
+    // First whether there still is a browser: nothing that waited in one that is gone can be read.
+    const gone = s.rec.open && !(keeper && s.rec.dialog) && !s.alive();
+    if (gone && o.verb !== 'browser_close') recover(s, run);
+    if (!gone && !(keeper && keeper.open())) {
+      const say = (t) => { if (t) process.stdout.write(t + '\n'); };
+      say(s.salvage());
+      if (s.rec.waiting && o.verb !== 'browser_handle_dialog') say(s.finish());
+      if (s.rec.open && !s.rec.dialog) s.settleClaims();
+      if (o.verb !== 'browser_handle_dialog') say(loaded(s, run).trim());
+    }
+    if (s.rec.open && !s.rec.dialog) s.keep();
     if (!s.rec.open && o.verb !== 'browser_navigate' && o.verb !== 'browser_close') throw new DriverError('no page is open in this session. Start with browser_navigate.');
-    if (s.rec.dialog && o.verb !== 'browser_handle_dialog' && o.verb !== 'browser_close') throw new DriverError('a page dialog is still open and blocks the page. Answer it first with browser_handle_dialog.');
+    if (s.rec.dialog && o.verb !== 'browser_handle_dialog' && o.verb !== 'browser_close') throw new DriverError('a page dialog is still open and blocks the page' + (keeper && keeper.open() ? ' (' + keeper.open().type + ': "' + keeper.open().message + '")' : '') + '. Answer it first with browser_handle_dialog.');
     if (o.verb === 'save-state') {
       if (!o.flags.out) refuse('--out is required');
       fs.mkdirSync(path.dirname(path.resolve(o.flags.out)), { recursive: true });
@@ -301,12 +370,14 @@ async function main() {
       process.stdout.write(path.relative(process.cwd(), p) + '\n'); return;
     }
 
+    if (o.verb === 'browser_navigate') loaded(s, run);
     if (o.verb === 'browser_navigate') locked(run, () => gate(o.verb, args)); else gate(o.verb, args);
     if (o.verb === 'browser_navigate') {
-      const n = navigate(s, args, run);
+      let n;
+      try { n = navigate(s, args, run); } catch (e) { if (!(e.acted && s.rec.waiting)) throw e; n = { text: wait(s, run, o.verb, args, e) }; }
       current(s); process.stdout.write(n.text + '\n' + (n.note ? '\n[qa] ' + n.note + '\n' : '')); return;
     }
-    const left = o.verb === 'browser_close' ? recordLate(s, run) : '';
+    const left = o.verb === 'browser_close' && !gone ? recordLate(s, run) : '';
     let text, driver = 'agent-browser';
     if (FALLBACK.has(o.verb)) {
       if (cfg.driver !== 'both') throw new DriverError('agent-browser cannot drop external files or data onto an element. Playwright can: set browser.driver to "both" in .qa/config.json. Otherwise record the criterion blocked with this reason.', 4);
@@ -323,15 +394,21 @@ async function main() {
       await require('./playwright-attach.js').attachAndCall({ argv: install.playwrightMcp(process.env), cdpUrl: (s.send(['get', 'cdp-url']).data || {}).cdpUrl, pageUrl: url, tool: o.verb, args: pass });
       s.external('drop ' + sel, url);
       text = after(s, 'Done');
-    } else text = caps[o.verb](s, args);
+    } else {
+      try { text = caps[o.verb](s, args); } catch (e) {
+        if (!(e.acted && s.rec.waiting)) throw e;
+        process.stdout.write(wait(s, run, o.verb, args, e) + '\n'); return;
+      }
+    }
     const note = locked(run, () => record(run, driver, o.verb, args, text));
     if (left) text = left + '\n' + text;
+    text += loaded(s, run);
     current(s);
     process.stdout.write(text + '\n' + (note ? '\n[qa] ' + note + '\n' : ''));
   } catch (e) {
     if (e && e.done) locked(run, () => record(run, 'agent-browser', o.verb, e.done, 'Partly done: ' + e.message));
     throw e;
-  } finally { try { if (s) s.save(); } finally { release(); } }
+  } finally { try { if (s) s.save(); } finally { release(); require('./dialogs.js').end(); } }
 }
 
 main().catch((e) => {

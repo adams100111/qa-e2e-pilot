@@ -4,6 +4,8 @@
 #
 # USAGE
 #   browser.sh <capability> [json | -] [--lane <name>]     '-' reads the JSON from stdin
+#   --run <run-id>   the run this command is for. Give it whenever more than one run can be under way;
+#                    without it, the run this session journaled last, else the last one started
 #   browser.sh open-session [--state <storageState.json>] [--headed] [--attach] [--lane <name>]
 #                                            --headed: a window the person can see; --attach: the open browser
 #                                            a drivers[] entry points to (used without asking when it is the first)

@@ -32,7 +32,7 @@ Run `scripts/preflight.sh` before the first criterion. It reads `.qa/config.json
 
 `browser.driver` in `.qa/config.json` is `both` (default), `agent-browser` or `playwright`. Pre-flight resolves it; use that driver for the whole run.
 
-- **agent-browser / both:** `bash <this skill's base directory>/../../scripts/browser.sh <capability> '<json>'`.
+- **agent-browser / both:** `bash <this skill's base directory>/../../scripts/browser.sh <capability> '<json>' --run <run-id>`.
 - **playwright:** the Playwright MCP tools of the same names.
 
 **Read [`references/driver-capabilities.md`](./references/driver-capabilities.md) before the first browser call.** It owns the agent-browser rules (scoped snapshots, sign-in, payload files, secrets, lanes, exit codes) and the capability table.

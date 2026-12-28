@@ -181,7 +181,7 @@ Everything above runs **inside** the agent's own process on evidence it wrote it
 
 - **Capture-hook** (`scripts/capture-hook.sh`, `PostToolUse`, in `plugin.json`) appends
   every `Bash`/`browser_*` call to append-only `toolstream.jsonl` (`scripts/toolstream.sh`),
-  run resolved from `.qa/runs/latest`. `Bash` args **and** `tool_response` are redacted
+  run of the caller (`scripts/run-owner.sh`; `.qa/runs/latest` when no caller is known). `Bash` args **and** `tool_response` are redacted
   (stdout leaks as easily as args) via `enforcement.secretPatterns`, or a built-in
   default when absent (never a silent no-redact fallback); `[]` opts out deliberately.
   `browser_type`/`browser_fill_form` into a secret field (password, token, OTP, PIN, ...)

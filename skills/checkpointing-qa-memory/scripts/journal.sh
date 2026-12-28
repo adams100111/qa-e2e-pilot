@@ -337,7 +337,13 @@ if not isinstance(ev, str) or len(ev) == 0:
   # checkpoint.sh sets QA_JOURNAL_STARTED_LATE when it opens the journal of a run that was under way.
   local owner=""
   [[ -f "${QA_BASE}/.session-owner" ]] && IFS= read -r owner < "${QA_BASE}/.session-owner"
-  if [[ -z "$child" ]] && [[ "$owner" != "$run_id" || ! -s "$file" ]] && command -v node >/dev/null 2>&1; then
+  # A note in a run that has reached its report is no browser work: it takes nothing from the active run.
+  # Entering another phase again is.
+  local over=""
+  if [[ -n "$owner" && "$owner" != "$run_id" && -s "$file" ]] && grep '"phase_entered"' "$file" | tail -n 1 | grep -Eiq '"phase": ?"report"'; then
+    [[ "$event_json" == *'"phase_entered"'* ]] && ! grep -Eiq '"phase": ?"report"' <<< "$event_json" || over=1
+  fi
+  if [[ -z "$child" && -z "$over" ]] && [[ "$owner" != "$run_id" || ! -s "$file" ]] && command -v node >/dev/null 2>&1; then
     local here="${BASH_SOURCE[0]%/*}" late="" fresh=""
     [[ -s "$file" ]] || fresh="--fresh"   # also when a run is started again under the same id
     [[ "$here" == "${BASH_SOURCE[0]}" ]] && here="."
@@ -345,6 +351,10 @@ if not isinstance(ev, str) or len(ev) == 0:
     QA_BASE="$QA_BASE" node "${here}/../../../scripts/session-log.js" "$run_id" --mark $late $fresh 2>/dev/null \
       || echo "NOTE: could not mark the Playwright session logs for run '${run_id}'." >&2
   fi
+
+  local lib="${BASH_SOURCE[0]%/*}"; [[ "$lib" == "${BASH_SOURCE[0]}" ]] && lib="."; lib="${lib}/../../../scripts"
+  # shellcheck source=/dev/null
+  if [[ -z "$over" && -n "${CLAUDE_CODE_SESSION_ID:-}" && -f "${lib}/run-owner.sh" ]]; then ( . "${lib}/run-owner.sh"; owner_session "$run_id" ) || true; fi
 
   local now
   now="$(ts)"

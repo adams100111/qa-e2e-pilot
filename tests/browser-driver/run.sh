@@ -230,6 +230,36 @@ fresh; b browser_navigate '{"url":"http://app.test/1"}' >/dev/null
 OUT="$(b save-state --out .qa/auth/s.json)"; contains "save-state prints the file" "$OUT" ".qa/auth/s.json"
 touch "$FAKE_AB_DIR/encrypt"; OUT="$(b save-state --out .qa/auth/t.json)"; contains "an encrypted file is reported by its real name" "$OUT" ".qa/auth/t.json.enc"
 
+# --- an act that waits for a dialog is recorded once its reply says what it did ---
+REC="$WORK/p/.qa/runs/r1/browser-session-main.json"
+CL='{"cap":"browser_click","args":{"target":"#held"}}'
+held() { # <reply, or nothing> [verb] [act]: the last act is waiting, and its reply is there now
+  rm -f "$WORK/w.out" "$WORK/w.err"; [[ -n "$1" ]] && { printf '%s\n' "$1" > "$WORK/w.out"; : > "$WORK/w.err"; }
+  jq --arg base "$WORK/w" --arg v "${2:-click}" --argjson a "${3:-$CL}" '.waiting={base:$base,pid:999999,verb:$v,act:$a}' "$REC" > "$REC.n" && mv "$REC.n" "$REC"; N0="$(TS | wc -l)"; }
+gaps() { jq '[.steps[]|select(.gap)]|length' "$WORK/p/$(b session-log | jq -r .path)"; }
+heldrec() { TS | tail -n "+$((N0+1))" | jq -r 'select(.args.target=="#held").tool' | wc -l | tr -d ' '; }
+fresh; b browser_navigate '{"url":"http://app.test/1"}' >/dev/null; G="$(gaps)"
+held '{"success":true,"data":{"filled":"#held"},"error":null}' fill; b browser_snapshot '{}' >/dev/null; check "work goes on" "$?" 0; check "an act that was done is recorded" "$(heldrec)" "1"; check "without a gap" "$(gaps)" "$G"
+held '{"success":false,"data":null,"error":"A JavaScript alert dialog is blocking the page: \"x\". Resolve it with `dialog accept` or `dialog dismiss`, then retry `click`."}'; OUT="$(b browser_snapshot '{}')"
+check "an act that was refused is not recorded" "$(heldrec)" "0"; contains "and it says so" "$OUT" "was not done"; check "that is no gap" "$(gaps)" "$G"
+held '{"success":true,"data":{"clicked":"#held","dialogOpened":true},"error":null}'; OUT="$(b browser_snapshot '{}')"
+check "an act that may have been swallowed is not recorded as done" "$(heldrec)" "0"; contains "and it says to look" "$OUT" "not known"; check "the log shows a gap" "$(gaps)" "$((G+1))"
+PROOF="$(cd "$WORK/p" && node -e '
+const { Session } = require(process.argv[1]); const s = new Session({ dir: ".qa/runs/r1", runId: "r1", bin: "x" }); let now = {};
+s.keeper = () => ({ state: () => ({ input: now }), open: () => null });
+const t = (verb, before, after, data) => { now = after; return s.arrived({ verb, input: before }, [data || {}]) ? "done" : "unknown"; };
+console.log([t("click", { click: 3 }, { click: 3 }), t("click", { click: 3 }, { click: 4 }), t("click", { click: 3 }, { click: 3 }, { dialogOpened: true }), t("dblclick", {}, { click: 1 }), t("dblclick", {}, { click: 2, dblclick: 1 }), t("press", {}, { keydown: 1 }), t("fill", {}, {}), t("fill", {}, {}, { dialogOpened: true })].join(" "));' "$ROOT/scripts/browser/session.js")"
+check "a click, double click or key counts only when it reached the page, whatever the reply says" "$PROOF" "unknown done unknown unknown done done done unknown"
+STALE="$(sleep 60 >/dev/null 2>&1 & P=$!; mkdir -p "$WORK/kd"; echo "{\"pid\":$P,\"ready\":true,\"done\":0,\"dialogs\":[{\"id\":1,\"type\":\"alert\",\"message\":\"old\"}],\"input\":{}}" > "$WORK/kd/state.json"; touch -t 202001010000 "$WORK/kd/state.json"
+node -e 'const { Keeper } = require(process.argv[1]); console.log(new Keeper({ dir: process.argv[2], pid: +process.argv[3] }).alive())' "$ROOT/scripts/browser/dialogs.js" "$WORK/kd" "$P"; kill "$P")"; check "a watcher from before a restart is not taken for a living one" "$STALE" "false"
+held ''; OUT="$(b browser_snapshot '{}')"; check "an act without a reply is not recorded as done" "$(heldrec)" "0"; contains "and it says so too" "$OUT" "not known"; check "and leaves a gap" "$(gaps)" "$((G+2))"; b browser_snapshot '{}' >/dev/null; check "once" "$?/$(gaps)" "0/$((G+2))"
+held '{"success":true,"data":{"url":"http://app.test/2?password=pw77x","title":"Two"},"error":null}' open '{"cap":"browser_navigate","args":{"url":"http://app.test/2"}}'; OUT="$(b browser_snapshot '{}')"
+check "a page whose dialog was answered is recorded with its load window" "$(TS | tail -n "+$((N0+1))" | jq -r '.tool|sub(".*browser_";"")' | head -2 | paste -sd' ' -)" "navigate network_requests"; not_contains "without a secret from its address" "$OUT$(TS)" "pw77x"
+held '{"success":true,"data":{"result":5},"error":null}' eval '{"cap":"browser_evaluate","args":{"function":"() => 5"}}'; b browser_snapshot '{}' >/dev/null; contains "a script that waited is recorded with its result" "$(TS | tail -n "+$((N0+1))" | jq -c 'select(.tool|endswith("evaluate"))')" '5'
+echo '{}' > "$FAKE_AB_DIR/sessions.json"; held '{"success":true,"data":{},"error":null}'; jq '.unclaimed=[{"before":1,"verbs":["fill"]}]' "$REC" > "$REC.n" && mv "$REC.n" "$REC"
+OUT="$(b browser_snapshot '{}')"; contains "a browser that is gone is opened again, whatever waited in it" "$OUT" "was lost"; b browser_snapshot '{}' >/dev/null; check "and does not block the session" "$?" 0
+echo '{}' > "$FAKE_AB_DIR/sessions.json"; b browser_close '{}' >/dev/null; check "closing a browser that is gone works" "$?" 0
+
 elif [[ "$PART" == 4 ]]; then
 # --- driver choice -----------------------------------------------------------
 fresh '{"baseUrl":"http://app.test","browser":{"driver":"playwright"}}'
@@ -301,6 +331,16 @@ b browser_navigate '{"url":"http://app.test/1"}' --lane x1 >/dev/null; echo 'bro
 check "and still closes the others" "$(jq -r 'length' "$FAKE_AB_DIR/sessions.json")" "0"; rm "$Z/browser-session-a0.json"
 fresh '{"browser":{"driver":"both"},"drivers":[{"id":"mine","cdpEndpoint":"http://localhost:9333"}]}'; echo '{}' > "$WORK/p/admin.json"
 b open-session --state admin.json >/dev/null; check "a saved sign-in is not silently ignored on a person's own browser" "$?" 2
+fresh; mkdir -p "$WORK/p/.qa/runs/r2"; b browser_navigate '{"url":"http://app.test/1"}' --run r1 >/dev/null; echo r2 > "$WORK/p/.qa/runs/latest"; b browser_navigate '{"url":"http://app.test/2"}' --run r2 >/dev/null
+b browser_click '{"target":"#mine"}' --run r1 >/dev/null; check "with --run a run acts in its own browser after another one started" "$(calls 'select(.cmd=="click").glob["--session"]' | grep -c 'qa-r1-')" "1"
+check "and in its own record" "$(TS | jq -r 'select(.tool|endswith("click")).args.target')" "#mine"; check "not in the other" "$(grep -c mine "$WORK/p/.qa/runs/r2/toolstream.jsonl")" "0"
+b browser_click '{"target":"#x"}' --run nope >/dev/null; check "an unknown run is refused" "$?" 2
+mkdir -p "$WORK/p/.qa/runs/.callers"; echo r1 > "$WORK/p/.qa/runs/.callers/s-S1"; ( export CLAUDE_CODE_SESSION_ID=S1; b browser_click '{"target":"#sess"}' >/dev/null ); check "without it, the session's own run is used" "$(TS | jq -r 'select(.tool|endswith("click")).args.target' | tail -1)" "#sess"
+echo r2 > "$WORK/p/.qa/runs/.callers/s-S2"; N="$(cat "$WORK/p/.qa/runs/r2/toolstream.jsonl" | wc -l)"; OUT="$(export CLAUDE_CODE_SESSION_ID=S3; b browser_navigate '{"url":"http://app.test/3"}')"; contains "a session without a run does not act in another session's" "$OUT" "belongs to another session"; check "nor write in its record" "$(cat "$WORK/p/.qa/runs/r2/toolstream.jsonl" | wc -l)" "$N"
+fresh '{"browser":{"driver":"both"},"drivers":[{"id":"mine","cdpEndpoint":"http://localhost:9333"}]}'
+touch "$FAKE_AB_DIR/tabgone"; b browser_navigate '{"url":"http://app.test/1"}' >/dev/null; check "an attached session whose tab is gone gets a new one" "$?" 0
+check "with the step log on and dialogs kept" "$(calls 'select(.cmd=="open")|[.glob["--capture"],.glob["--no-auto-dialog"]]|join(" ")' | tail -1)" "flow true"
+b close-run >/dev/null; echo '{"open":"net::ERR_CONNECTION_REFUSED"}' > "$FAKE_AB_DIR/fail.json"; b browser_navigate '{"url":"http://app.test/1"}' >/dev/null; check "a first page that cannot load is an error" "$?" 1; check "and leaves no session behind" "$(jq -r 'length' "$FAKE_AB_DIR/sessions.json")" "0"; rm "$FAKE_AB_DIR/fail.json"
 
 fi
 

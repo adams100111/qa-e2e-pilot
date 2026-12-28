@@ -68,6 +68,9 @@ MUTATES_JS="${ROOT}/skills/driving-browser-qa/scripts/parse-session-log.js"
 WRITE_PROBE_GATE_JS="${ROOT}/skills/probing-apis-through-browser/scripts/write-probe-gate.js"
 
 warn() { echo "block-hook: $*" >&2; }
+QA_BASE=".qa/runs"; RUN=""
+# shellcheck source=/dev/null
+. "${ROOT}/scripts/run-owner.sh" 2>/dev/null || { cat >/dev/null 2>&1; warn "run-owner.sh is missing, fail-open (allow)"; exit 0; }
 
 # Emit the deny JSON on stdout and exit 2. Called from within main(); `exit`
 # inside a sourced function terminates the whole script (not just main), so
@@ -94,8 +97,7 @@ has_node() { command -v node >/dev/null 2>&1; }
 # prior navigation / gate disabled / any read error -> allow.
 load_window_gate() {
   local qa_base=".qa/runs" run_id tsf gate=""
-  [[ -f "${qa_base}/latest" ]] || return 0
-  run_id="$(tr -d '[:space:]' < "${qa_base}/latest" 2>/dev/null || true)"
+  run_id="$RUN"
   [[ -z "$run_id" ]] && return 0
   case "$run_id" in */*|*\\*|*..*|-*) return 0 ;; esac
   tsf="${qa_base}/${run_id}/toolstream.jsonl"
@@ -149,9 +151,27 @@ for line in open(sys.argv[1]):
   return 0
 }
 
+# page_gate <session> — the subagents of a session share one Playwright server and so one page. A run that
+# comes back after another one used it would act in the other run's page.
+page_gate() {
+  local other; other="$(owner_page_taken_by "$1" "$RUN")"
+  [[ -z "$other" ]] && return 0
+  deny "run ${other} has used this Playwright page since run ${RUN} did, and both share one page. If ${other} is finished or paused, go on with /qa-resume ${RUN} (qa-resume.sh ${RUN}) and open your page again. To work on two runs at the same time, use the agent-browser driver (browser.driver in .qa/config.json), which gives each run its own browser"
+}
+
+# own_browser_gate <session> <agent> <tool-input> — browser.sh cannot see which subagent calls it, only the
+# session. When the session went on with another run since, the call needs --run.
+own_browser_gate() {
+  [[ "$3" == *browser.sh* && "$3" != *--run* ]] || return 0
+  local mine session_run
+  mine="$(owner_read "${QA_BASE}/.callers/a-$1-${2:-main}")"; session_run="$(owner_read "${QA_BASE}/.callers/s-$1")"
+  [[ -n "$mine" && "$mine" != "?" && -n "$session_run" && "$mine" != "$session_run" ]] || return 0
+  deny "this session also works on run ${session_run}, so browser.sh would use the browser of that run. Add --run ${mine}"
+}
+
 raw_browser_gate() {
   local run_id tsf command
-  run_id="$(tr -d '[:space:]' < .qa/runs/latest 2>/dev/null || true)"
+  run_id="${RUN:-$(owner_read .qa/runs/latest)}"  # also for a caller whose own run is not known
   [[ -z "$run_id" ]] && return 0
   case "$run_id" in */*|*\\*|*..*|-*) return 0 ;; esac
   tsf=".qa/runs/${run_id}/toolstream.jsonl"
@@ -183,7 +203,7 @@ main() {
   # This hook sees every Bash call: leave at once when it cannot concern the browser.
   case "$input" in
     *agent-browser*|*browser_*) ;;
-    *) return 0 ;;
+    *) owner_is_engine "$input" || return 0 ;;
   esac
 
   if has_jq; then
@@ -206,10 +226,29 @@ main() {
   [[ -z "${tool_name:-}" ]] && { warn "stdin has no tool_name, fail-open (allow)"; return 0; }
   [[ -z "${tool_input:-}" ]] && tool_input="{}"
 
+  # The run of whoever makes this call (run-owner.sh); browser.sh names it itself.
+  local sid agent
+  if [[ -n "${QA_HOOK_RUN:-}" ]]; then RUN="$QA_HOOK_RUN"; else
+    if has_jq; then
+      sid="$(jq -r '.session_id // empty | strings' <<< "$input" 2>/dev/null)"; agent="$(jq -r '.agent_id // empty | strings' <<< "$input" 2>/dev/null)"
+    else
+      sid="$(python3 -c 'import json,sys; print(json.loads(sys.stdin.read()).get("session_id") or "")' <<< "$input" 2>/dev/null)"
+      agent="$(python3 -c 'import json,sys; print(json.loads(sys.stdin.read()).get("agent_id") or "")' <<< "$input" 2>/dev/null)"
+    fi
+    owner_bind "$sid" "$agent"
+    RUN="$(owner_resolve "$sid" "$agent")"
+    if [[ "$tool_name" == "Bash" ]]; then
+      own_browser_gate "$sid" "$agent" "$tool_input"
+    else
+      page_gate "$sid"
+    fi
+  fi
+
   # Bash -- a raw agent-browser call during a run that drives the browser through scripts/browser.sh
   # (ADR-0038). It would act on the page without a record, past every gate below.
   if [[ "$tool_name" == "Bash" ]]; then
     raw_browser_gate "$tool_input"
+    [[ -z "${QA_HOOK_RUN:-}" ]] && owner_writes "$tool_input" && owner_before "$sid" "$agent" # last: a refused command has no mark
     return 0
   fi
 

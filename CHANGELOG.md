@@ -8,6 +8,28 @@ and **qa-kit** (the step-gated process shell). Releases are git tags `{plugin-na
 
 ## qa-e2e-pilot (engine)
 
+### v0.13.1 — 2026-12-28 · "Dialogs without the wait, and one run per call"
+
+**Fixed**
+
+- **A page dialog no longer makes every command wait 30 seconds** when the action log is on (the default).
+  Opening and answering one took two minutes on agent-browser; now it takes as long as any other act. The
+  act that opened the dialog reports it with its text, also when the page opens one while it loads, later
+  by itself, or when it is left. (Before, a page with a dialog on load did not open at all.)
+- **An act is no longer recorded when a dialog swallowed it.** The act under way is recorded once the dialog is
+  answered and it is certain that it was done. Otherwise the answer says so, and nothing is recorded.
+- **Two runs at the same time no longer mix their calls.** Each call is recorded for, and acts in, the run
+  of the session or subagent that made it. Before, everything went to the run that was started last.
+  `browser.sh` takes `--run <run-id>`. After a call from a session that has no run of its own, use
+  `/qa-resume <run-id>` to go on with a run there.
+- **On one shared Playwright server** a run that comes back after another one used the page is refused on
+  Claude Code until `/qa-resume`. On other harnesses the calls made while two runs took turns count for
+  neither run, and `session-preflight.sh` says so. A run that is paused and resumed keeps all its calls.
+- An attached browser (`cdpEndpoint`) that was used, closed and opened again in one run kept no action
+  log, because the new tab was opened without it.
+- A session whose first page could not load, or whose log could not be read at the end, was left running or
+  was recorded as still open.
+
 ### v0.13.0 — 2026-12-28 · "Any browser driver, the same gates"
 
 Design in [ADR-0038](./docs/adr/0038-browser-driver-layer.md).
@@ -41,8 +63,7 @@ Design in [ADR-0038](./docs/adr/0038-browser-driver-layer.md).
   Chromium, so Google Chrome is not needed. Add `"--browser", "chromium"` to an existing entry.
 - Only the part of a Playwright session log that was written while a run was active counts for it. A log
   from an earlier run, or from another run on the same server, used to make a run without capture look
-  verified. The active run is the one that wrote to its journal last, so when two runs work at the same
-  time on one server, a call can still go to the other one until the run journals again. A run that is
+  verified. A run that is
   in progress during the update loses the calls it made before it.
 - A `cdpEndpoint` must be an http(s) or ws(s) URL, or `host:port`, which is read as http. Pre-flight
   stops for anything else and never prints a login or token in it.
