@@ -301,6 +301,9 @@ b browser_navigate '{"url":"http://app.test/1"}' --lane x1 >/dev/null; echo 'bro
 check "and still closes the others" "$(jq -r 'length' "$FAKE_AB_DIR/sessions.json")" "0"; rm "$Z/browser-session-a0.json"
 fresh '{"browser":{"driver":"both"},"drivers":[{"id":"mine","cdpEndpoint":"http://localhost:9333"}]}'; echo '{}' > "$WORK/p/admin.json"
 b open-session --state admin.json >/dev/null; check "a saved sign-in is not silently ignored on a person's own browser" "$?" 2
+touch "$FAKE_AB_DIR/tabgone"; b browser_navigate '{"url":"http://app.test/1"}' >/dev/null; check "an attached session whose tab is gone gets a new one" "$?" 0
+check "with the step log on and dialogs kept" "$(calls 'select(.cmd=="open")|[.glob["--capture"],.glob["--no-auto-dialog"]]|join(" ")' | tail -1)" "flow true"
+b close-run >/dev/null; echo '{"open":"net::ERR_CONNECTION_REFUSED"}' > "$FAKE_AB_DIR/fail.json"; b browser_navigate '{"url":"http://app.test/1"}' >/dev/null; check "a first page that cannot load is an error" "$?" 1; check "and leaves no session behind" "$(jq -r 'length' "$FAKE_AB_DIR/sessions.json")" "0"; rm "$FAKE_AB_DIR/fail.json"
 
 fi
 

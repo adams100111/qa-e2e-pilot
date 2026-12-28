@@ -8,6 +8,19 @@ and **qa-kit** (the step-gated process shell). Releases are git tags `{plugin-na
 
 ## qa-e2e-pilot (engine)
 
+### v0.13.1 — 2026-12-28 · "Dialogs without the wait, and one run per call"
+
+**Fixed**
+
+- **A page dialog no longer makes every command wait 30 seconds** when the action log is on (the default).
+  Opening and answering one took two minutes on agent-browser; now it takes as long as any other act. The
+  act that opened the dialog reports it with its text, also when the page opens one while it loads, later
+  by itself, or when it is left. (Before, a page with a dialog on load did not open at all.)
+- An attached browser (`cdpEndpoint`) that was used, closed and opened again in one run kept no action
+  log, because the new tab was opened without it.
+- A session whose first page could not load, or whose log could not be read at the end, was left running or
+  was recorded as still open.
+
 ### v0.13.0 — 2026-12-28 · "Any browser driver, the same gates"
 
 Design in [ADR-0038](./docs/adr/0038-browser-driver-layer.md).

@@ -72,8 +72,15 @@ The full table is in `skills/driving-browser-qa/references/driver-capabilities.m
 
 - **agent-browser cannot drop external data.** It has no command for it, and its `upload` accepts only
   a file input. Playwright does it. Its drop event is synthetic (`isTrusted: false`), as before.
-- **A page dialog makes commands wait 30 seconds while the action log is on.** The wait is fixed inside
-  agent-browser 0.45.1. `humanInteraction.saveSession: false` removes the wait and Check 0 with it.
+- **A page dialog no longer costs 30 seconds a command.** With the action log on, agent-browser reads the
+  page around every command, and a page that shows a dialog does not answer until a fixed 30 second limit.
+  So `browser.sh` keeps a second connection to the same browser (`scripts/browser/dialogs.js`), which sees
+  the dialog, answers it and lets the waiting command finish. Two facts of Chrome shape it: only a
+  connection that was there when the dialog opened can answer it, and Chrome dismisses the dialog when that
+  connection ends. So one small process stays connected for as long as the session is open. It needs Node
+  22, which agent-browser needs too; without it, or when it cannot connect, commands wait as before. In an
+  attached browser it watches only the session's own tab and the pages that tab opens. Each answer is
+  written to the action log as an act made by the kit (`via: "dialogs"`).
 - **A raw `agent-browser` command is refused only where the harness runs a shell hook.** Today that is
   Claude Code. Elsewhere the rule is in the skill, and the act is missing from the record.
 - **The records are written by the agent's own process.** They show tampering, they do not prevent it.

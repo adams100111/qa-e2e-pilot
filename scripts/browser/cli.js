@@ -138,6 +138,10 @@ function navigate(s, args, run) {
   const left = recordLate(s, run);
   const text = caps.browser_navigate(s, args);
   s.leaving = null;
+  if (s.rec.dialog) { // its load window is read as soon as the dialog is answered
+    s.rec.owed = true;
+    return { text: (left ? left + '\n' : '') + text, note: locked(run, () => record(run, 'agent-browser', 'browser_navigate', args, text)) };
+  }
   after(s, '');
   const seen = caps.browser_network_requests(s, {});
   const note = locked(run, () => { record(run, 'agent-browser', 'browser_navigate', args, text); return record(run, 'agent-browser', 'browser_network_requests', {}, seen); });
@@ -208,6 +212,7 @@ function current(s) {
 
 // Close a session after keeping what only it knows.
 function leave(s, run) {
+  if (s.rec.open) s.dismissAll();
   if (s.rec.open && s.alive()) { try { recordLate(s, run); } finally { s.close(); } return true; }
   return s.close();
 }
@@ -291,9 +296,16 @@ async function main() {
       const count = require('../../skills/driving-browser-qa/scripts/parse-session-log.js').parse(fs.readFileSync(s.logFile, 'utf8')).length;
       process.stdout.write(JSON.stringify({ path: s.logFile, count }) + '\n'); return;
     }
-    if (s.rec.open && !s.alive()) recover(s, run);
+    const keeper = s.keeper();
+    if (keeper) { // a dialog can open, or close by itself, between two commands
+      if (keeper.open()) s.rec.dialog = true;
+      else if (s.rec.dialog && o.verb !== 'browser_handle_dialog') s.rec.dialog = false;
+    }
+    if (s.rec.waiting && !(keeper && keeper.open())) s.finish();
+    if (s.rec.open && !(keeper && s.rec.dialog) && !s.alive()) recover(s, run);
+    if (s.rec.open && !s.rec.dialog) s.keep();
     if (!s.rec.open && o.verb !== 'browser_navigate' && o.verb !== 'browser_close') throw new DriverError('no page is open in this session. Start with browser_navigate.');
-    if (s.rec.dialog && o.verb !== 'browser_handle_dialog' && o.verb !== 'browser_close') throw new DriverError('a page dialog is still open and blocks the page. Answer it first with browser_handle_dialog.');
+    if (s.rec.dialog && o.verb !== 'browser_handle_dialog' && o.verb !== 'browser_close') throw new DriverError('a page dialog is still open and blocks the page' + (keeper && keeper.open() ? ' (' + keeper.open().type + ': "' + keeper.open().message + '")' : '') + '. Answer it first with browser_handle_dialog.');
     if (o.verb === 'save-state') {
       if (!o.flags.out) refuse('--out is required');
       fs.mkdirSync(path.dirname(path.resolve(o.flags.out)), { recursive: true });
@@ -326,12 +338,18 @@ async function main() {
     } else text = caps[o.verb](s, args);
     const note = locked(run, () => record(run, driver, o.verb, args, text));
     if (left) text = left + '\n' + text;
+    if (s.rec.owed && s.rec.open && !s.rec.dialog) { // the page finished loading after its dialog
+      const seen = caps.browser_network_requests(s, {}); s.rec.owed = false;
+      locked(run, () => record(run, 'agent-browser', 'browser_network_requests', {}, seen));
+      const bad = seen.split('\n').filter((l) => /=> \[(FAILED|[45]\d\d)\]/.test(l));
+      if (bad.length) text += '\nFailed requests while loading:\n' + bad.join('\n');
+    }
     current(s);
     process.stdout.write(text + '\n' + (note ? '\n[qa] ' + note + '\n' : ''));
   } catch (e) {
     if (e && e.done) locked(run, () => record(run, 'agent-browser', o.verb, e.done, 'Partly done: ' + e.message));
     throw e;
-  } finally { try { if (s) s.save(); } finally { release(); } }
+  } finally { try { if (s) s.save(); } finally { release(); require('./dialogs.js').end(); } }
 }
 
 main().catch((e) => {

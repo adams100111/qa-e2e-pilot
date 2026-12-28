@@ -4,23 +4,60 @@
 # QA_BROWSER_LIVE_PLAYWRIGHT=1 also runs the Playwright fallback (npx may fetch the pinned server).
 set -uo pipefail
 if [[ "${QA_BROWSER_LIVE:-}" != 1 ]]; then echo "SKIP - browser-live needs a real browser (QA_BROWSER_LIVE=1)"; exit 0; fi
-HERE="$(cd "$(dirname "$0")" && pwd)"; ROOT="$(cd "$HERE/../.." && pwd)"; B="$ROOT/scripts/browser.sh"; SK="$ROOT/skills"
+HERE="$(cd "$(dirname "$0")" && pwd)"
+PART="${1:-}"
+if [[ -z "$PART" ]]; then # two independent parts, each with its own project, pages and browser
+  OUTS="$(mktemp -d)"; rc=0
+  bash "$HERE/run.sh" main > "$OUTS/main" 2>&1 & P1=$!; bash "$HERE/run.sh" dialogs > "$OUTS/dialogs" 2>&1 & P2=$!
+  wait "$P1" || rc=1; wait "$P2" || rc=1; cat "$OUTS/main" "$OUTS/dialogs"; rm -rf "$OUTS"; exit "$rc"
+fi
+ROOT="$(cd "$HERE/../.." && pwd)"; B="$ROOT/scripts/browser.sh"; SK="$ROOT/skills"
 PASS=0; FAIL=0
 check() { if [[ "$2" == "$3" ]]; then echo "ok   - $1"; PASS=$((PASS+1)); else echo "FAIL - $1 (got '${2:0:300}' want '$3')"; FAIL=$((FAIL+1)); fi; }
+not_contains() { if [[ "$2" != *"$3"* ]]; then echo "ok   - $1"; PASS=$((PASS+1)); else echo "FAIL - $1 (expected '${2:0:400}' NOT to contain '$3')"; FAIL=$((FAIL+1)); fi; }
 contains() { if [[ "$2" == *"$3"* ]]; then echo "ok   - $1"; PASS=$((PASS+1)); else echo "FAIL - $1 (expected '${2:0:400}' to contain '$3')"; FAIL=$((FAIL+1)); fi; }
-W="$(mktemp -d)"; cd "$W" || exit 1
+W="$(mktemp -d)"; export TMPDIR="$W"; cd "$W" || exit 1
 node "$HERE/server.js" > port.txt & SRV=$!
 CHROME=""
 b() { timeout 60 bash "$B" "$@" 2>&1; }
-cleanup() { b close-run >/dev/null; kill "$SRV" $CHROME 2>/dev/null; cd /; rm -rf "$W"; }
+cleanup() { b close-run >/dev/null; kill "$SRV" $CHROME ${SRV2:-} 2>/dev/null; cd /; rm -rf "$W"; }
 trap cleanup EXIT
 for _ in 1 2 3 4 5 6 7 8 9 10; do [[ -s port.txt ]] && break; sleep 0.2; done
 U="http://127.0.0.1:$(cat port.txt)"; RUN="live-$$"
 mkdir -p ".qa/runs/$RUN"; echo "$RUN" > .qa/runs/latest; TS=".qa/runs/$RUN/toolstream.jsonl"
 cfg() { printf '{"baseUrl":"%s","browser":{"driver":"both"},"humanInteraction":{"saveSession":%s}%s}' "$U" "$1" "${2:-}" > .qa/config.json; }
 ev() { b browser_evaluate "$(jq -cn --arg f "$1" '{function:$f}')" | head -1; }
-cfg false; echo hi > up.txt
+cfg true; echo hi > up.txt   # the default: with the step log, and so with the dialog keeper
 
+cat > d.html <<'H'
+<title>D</title><script>if (location.hash === '#load') alert('on load')</script><p id=o>-</p>
+<button id=c onclick="o.textContent=confirm('sure?')">c</button><button id=two onclick="o.textContent=confirm('one?')+'/'+prompt('two?','d')">2</button>
+<button id=late onclick="setTimeout(()=>{o.textContent='late '+confirm('later?')},700)">l</button><input id=i onchange="alert('changed')"><button id=leave onclick="onbeforeunload=(e)=>{e.preventDefault();return 1}">x</button>
+H
+python3 -u -m http.server 0 --bind 127.0.0.1 > srv.txt 2>&1 & SRV2=$!; for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do grep -q port srv.txt && break; sleep 0.2; done
+D="http://127.0.0.1:$(grep -o 'port [0-9]*' srv.txt | cut -d' ' -f2)/d.html"
+
+if [[ "$PART" == dialogs ]]; then
+# --- dialogs with the step log on: no 30 second waits ----------------------
+OUT="$(b browser_navigate "{\"url\":\"$D#load\"}")"; contains "a dialog while the page loads is reported" "$OUT" 'on load'; b browser_handle_dialog '{"accept":true}' >/dev/null; check "and answered" "$?" 0
+check "its load window is recorded" "$(tail -1 "$TS" | jq -r .tool)" "agent-browser__browser_network_requests"
+T0=$SECONDS; OUT="$(b browser_click '{"target":"#c"}')"; contains "a click that opens a dialog says so" "$OUT" 'confirm dialog is open: "sure?"'; OUT="$(b browser_snapshot '{}')"; check "nothing else runs meanwhile" "$?" 1; contains "and it says what is open" "$OUT" "sure?"
+b browser_handle_dialog '{"accept":false}' >/dev/null; check "one dialog takes less than the 30 second wait of one command (it took 120)" "$(( SECONDS - T0 < 25 ))" "1"; check "dismissed" "$(ev 'document.querySelector("#o").textContent')" '"false"'
+b browser_click '{"target":"#two"}' >/dev/null; OUT="$(b browser_handle_dialog '{"accept":true}')"; contains "the next dialog of the same act is reported" "$OUT" 'two?'; b browser_handle_dialog '{"accept":true,"promptText":"Zed"}' >/dev/null; check "both answers arrive" "$(ev 'document.querySelector("#o").textContent')" '"true/Zed"'
+b browser_click '{"target":"#late"}' >/dev/null; sleep 1; OUT="$(b browser_snapshot '{}')"; contains "a dialog that opens later is noticed" "$OUT" "later?"; b browser_handle_dialog '{"accept":true}' >/dev/null; check "and answered too" "$(ev 'document.querySelector("#o").textContent')" '"late true"'
+OUT="$(b browser_type '{"target":"#i","text":"x","submit":true}')"; contains "typing that opens a dialog" "$OUT" "changed"; b browser_handle_dialog '{"accept":true}' >/dev/null
+OUT="$(b browser_evaluate '{"function":"() => { confirm(\"from script\"); return 5; }"}')"; contains "a script that opens a dialog" "$OUT" "from script"; b browser_handle_dialog '{"accept":true}' >/dev/null
+b browser_click '{"target":"#leave"}' >/dev/null; OUT="$(b browser_navigate "{\"url\":\"$D\"}")"; contains "leaving a page that asks first" "$OUT" "beforeunload"; b browser_handle_dialog '{"accept":true}' >/dev/null; check "goes on" "$(ev 'document.querySelector("#o").textContent')" '"-"'
+b browser_click '{"target":"#leave"}' >/dev/null; OUT="$(b browser_navigate '{"url":"http://127.0.0.1:1/gone"}')"; not_contains "a page that was not left is not reported as left" "$(head -1 <<< "$OUT")" "gone"
+OUT="$(b browser_handle_dialog '{"accept":false}')"; contains "staying is reported" "$OUT" "Dismissed"; check "and the page is the old one" "$(ev 'location.pathname')" '"/d.html"'
+b browser_navigate '{"url":"http://127.0.0.1:1/gone"}' >/dev/null; OUT="$(b browser_handle_dialog '{"accept":true}')"; contains "a page that fails to load after its dialog says so" "$OUT" "ERR_"
+b browser_navigate "{\"url\":\"$D\"}" >/dev/null
+L="$(b session-log | jq -r .path)"; check "every act and answer is in the step log" "$(jq -r '[.steps[]|select(.command|test("^(click|dialog (accept|dismiss))"))|.command|split(" ")[0]]|join(" ")' "$L" | tr ' ' '\n' | sort | uniq -c | awk '{print $1,$2}' | paste -sd' ' -)" "5 click 10 dialog"
+check "none of them is unrecorded" "$(node "$SK/driving-browser-qa/scripts/parse-session-log.js" "$L" | jq '[.[]|select(.code|startswith("unrecorded"))]|length')" "0"
+cp "$L" steps.before; b browser_click '{"target":"#c"}' >/dev/null; b browser_handle_dialog '{"accept":true}' >/dev/null; b browser_handle_dialog '{"accept":true}' >/dev/null; b session-log >/dev/null; check "an answer to no dialog is not logged as an act" "$(jq '[.steps[]|select(.via=="dialogs")]|length' "$L")" "$(( $(jq '[.steps[]|select(.via=="dialogs")]|length' steps.before) + 1 ))"
+b browser_click '{"target":"#c"}' >/dev/null; T0=$SECONDS; b browser_close '{}' >/dev/null; check "closing with a dialog open works at once" "$(( SECONDS - T0 < 20 ))" "1"; sleep 1
+check "no watcher is left behind" "$(ls -d "${TMPDIR:-/tmp}"/qa-dialogs-* 2>/dev/null | wc -l | tr -d ' ')" "0"
+else
 b browser_navigate "{\"url\":\"$U/\"}" >/dev/null
 b browser_select_option '{"target":"#kind","values":["Bee"]}' >/dev/null; check "select" "$(ev 'document.querySelector("#kind").value')" '"b"'
 b browser_file_upload '{"target":"#up","paths":["'"$W"'/up.txt"]}' >/dev/null; check "file upload" "$(ev 'document.querySelector("#up").files[0].name')" '"up.txt"'
@@ -74,12 +111,15 @@ fi
 
 # the independent step log
 b close-run >/dev/null; cfg true; b browser_navigate "{\"url\":\"$U/\"}" >/dev/null; b browser_click '{"target":"#later"}' >/dev/null; REF="$(b browser_snapshot '{"target":"form"}' | sed -n 's/.*"Password".*ref=\(e[0-9]*\).*/\1/p')"; b browser_type "{\"target\":\"$REF\",\"text\":\"s3cr3t-typed\"}" >/dev/null
-mut() { node "$SK/driving-browser-qa/scripts/parse-session-log.js" "$(b session-log | jq -r .path)" | jq -r '[.[]|select(.mutating and .class!="human-path")]|length'; }
+MUT0=0; mut() { node "$SK/driving-browser-qa/scripts/parse-session-log.js" "$(b session-log | jq -r .path)" | jq -r '[.[]|select(.mutating and .class!="human-path")]|length - '"$MUT0"; }
+MUT0=1 # the browser lost above leaves one gap
 check "own acts are all accounted for" "$(mut)" "0"
 "$AB" --session "$S" click '#later' >/dev/null 2>&1; check "an act made around the command is caught" "$(mut)" "1"
-cp .qa/runs/latest latest.keep; printf 'Live-F1le s3cret\n' > pw.txt; b browser_type "{\"target\":\"$REF\",\"textFile\":\"pw.txt\"}" >/dev/null; b session-log >/dev/null
+b browser_navigate "{\"url\":\"$U/\"}" >/dev/null; REF="$(b browser_snapshot '{}' | grep -i password | grep -o 'ref=e[0-9]*' | head -1 | cut -d= -f2)"
+cp .qa/runs/latest latest.keep; printf 'Live-F1le s3cret\n' > pw.txt; b browser_type "{\"target\":\"$REF\",\"textFile\":\"pw.txt\"}" >/dev/null; check "a password typed from a file" "$?" 0; b session-log >/dev/null
 jq -cn '{tool_name:"Bash",tool_input:{command:"cat pw.txt"},tool_response:{stdout:"Live-F1le s3cret"}}' | bash "$ROOT/scripts/capture-hook.sh" >/dev/null 2>&1
 check "a password from a file is in no run file" "$(cat .qa/runs/"$RUN"/*.json* | grep -c 'Live-F1le')" "0"
+b browser_evaluate '{"function":"() => { alert(\"Live-F1le s3cret\"); }"}' >/dev/null; check "nor while a script that holds it waits for a dialog" "$(cat .qa/runs/"$RUN"/*.json* | grep -c 'Live-F1le')" "0"; b browser_handle_dialog '{"accept":true}' >/dev/null
 check "typed password is in no run file" "$(cat .qa/runs/"$RUN"/*.json* | grep -c s3cr3t-typed)" "0"
 b close-run >/dev/null
 
@@ -87,8 +127,12 @@ b close-run >/dev/null
 EXE="$(node -e 'console.log(require(process.argv[1]+"/scripts/browser/install.js").findChromium(process.env).path)' "$ROOT")"
 "$EXE" --headless --no-sandbox --remote-debugging-port=0 --user-data-dir="$W/prof" "$U/two" >/dev/null 2>&1 & CHROME=$!
 for _ in $(seq 25); do [[ -s "$W/prof/DevToolsActivePort" ]] && break; sleep 0.2; done
-P="$(head -1 "$W/prof/DevToolsActivePort")"; cfg false ",\"drivers\":[{\"id\":\"mine\",\"cdpEndpoint\":\"http://127.0.0.1:$P\"}]"
+P="$(head -1 "$W/prof/DevToolsActivePort")"; cfg true ",\"drivers\":[{\"id\":\"mine\",\"cdpEndpoint\":\"http://127.0.0.1:$P\"}]"
 b browser_navigate "{\"url\":\"$U/\"}" >/dev/null; check "works in the attached browser" "$(ev 'location.pathname')" '"/"'
-b close-run >/dev/null; check "closing leaves that browser running" "$(curl -s "http://127.0.0.1:$P/json/version" | jq -r 'has("Browser")')" "true"
+b browser_navigate "{\"url\":\"$D\"}" >/dev/null; T0=$SECONDS; OUT="$(b browser_click '{"target":"#c"}')"; contains "a dialog in the attached browser is reported" "$OUT" "sure?"; b browser_handle_dialog '{"accept":true}' >/dev/null; check "and answered without the wait" "$(( SECONDS - T0 < 25 ))" "1"; check "with its answer" "$(ev 'document.querySelector("#o").textContent')" '"true"'
+# with the step log off nothing waits, and the daemon itself answers
+OUT="$(b close-run)"; not_contains "the attached session closes" "$OUT" "failed"; check "closing leaves that browser running" "$(curl -s "http://127.0.0.1:$P/json/version" | jq -r 'has("Browser")')" "true"
 
-echo; echo "browser-live: $PASS passed, $FAIL failed"; [[ "$FAIL" -eq 0 ]]
+cfg false; b browser_navigate "{\"url\":\"$U/\"}" >/dev/null; b browser_click '{"target":"#ask"}' >/dev/null; b browser_handle_dialog '{"accept":true,"promptText":"Off"}' >/dev/null; check "a prompt with the step log off" "$(ev 'document.querySelector("#out").textContent')" '"Off"'
+fi
+echo; echo "browser-live [$PART]: $PASS passed, $FAIL failed"; [[ "$FAIL" -eq 0 ]]

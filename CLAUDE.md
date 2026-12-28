@@ -44,7 +44,7 @@ scripts/{qa-verify.sh,qa-ci.sh,report-to-junit.sh,memory-sync.sh,provenance.sh,
                                                  runtime + CI-export + hook scripts (see "Bundled scripts" below)
 scripts/{run-engine-ci.sh,check-suite-coverage.sh,build-adapter.sh,
          validate-adapters.sh}                   suite gate · coverage meta-gate · multi-harness generator · byte-oracle
-scripts/browser/{cli,session,capabilities,config,install,run-step,processes,mask,secrets,playwright-attach,raw-command}.js   behind browser.sh: verbs and gates · sessions and the step log · one function per capability · driver choice · automatic install, its steps and process checks · secret masking · typed secrets kept out of the whole record · the Playwright drop · raw-command detection
+scripts/browser/{cli,session,capabilities,config,install,run-step,processes,mask,secrets,dialogs,playwright-attach,raw-command}.js   behind browser.sh: verbs and gates · sessions and the step log · one function per capability · driver choice · automatic install, its steps and process checks · secret masking · typed secrets kept out of the whole record · page dialogs · the Playwright drop · raw-command detection
 scripts/copy-runtime.{sh,js}                     puts the runtime scripts beside installed skills (codex/pi/opencode installers, install.sh --copy)
 adapters/census/{laravel,nextjs,rails,django,express,generic}.sh   stack census adapters (+ _lib.sh, README.md contract)
 tests/<suite>/run.sh                             73 engine suites, gated by scripts/run-engine-ci.sh

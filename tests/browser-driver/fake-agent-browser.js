@@ -32,6 +32,9 @@ const lc = { lifecycle: { launched: false, reused: true } };
 const ok = (data, label) => out({ success: true, data: Object.assign({}, lc, data), error: null, recorded: label === null ? undefined : step(label) });
 const bad = (error, label) => out({ success: false, data: null, error, recorded: step(label, false) }, 1);
 const fail = rd('fail.json', {}); if (fail[cmd]) bad(fail[cmd], cmd); if (rd('failsel.json', null) && rest.includes(rd('failsel.json', null))) bad('not found', cmd);
+if (fs.existsSync(F('tabgone'))) { // an attached session whose tab was closed: only a plain new tab helps
+  if (cmd === 'tab' && rest[0] === 'new' && !glob['--pin-tab'] && !glob['--capture']) fs.unlinkSync(F('tabgone')); else out({ success: false, data: null, error: 'tab_gone: CDP connection failed: bound tab is gone', code: 'tab_gone' }, 1);
+}
 const attrs = rd('attrs.json', {});
 const ops = rest.filter((x) => x !== '--');
 switch (cmd) {
