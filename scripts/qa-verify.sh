@@ -2325,7 +2325,7 @@ console_ident() { printf 'console|%s' "$(nmsg_bash "$1")"; }
 # member (a bare `grep -Fxq ""` matches every line).
 set_contains() {
   [[ -n "$2" ]] || return 1
-  printf '%s\n' "$1" | grep -Fxq -- "$2"
+  grep -Fxq -- "$2" <<< "$1"   # not a pipe: grep stops at the match, and pipefail would make that a miss
 }
 
 # ---------------------------------------------------------------------------

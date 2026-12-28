@@ -23,6 +23,8 @@ Design in [ADR-0038](./docs/adr/0038-browser-driver-layer.md).
   kit's own folder. `browser.autoInstall: false` prints the commands instead.
 - **Live gates and a live record on Codex, Pi and opencode** for agent-browser runs, with no hooks.
 - **The independent action log (Check 0) without setup** on agent-browser: `browser.sh session-log`.
+- **`browser.playwrightServer: "own"`** for a Playwright server that pre-flight cannot see, such as one
+  given with `claude --mcp-config` in CI. Pre-flight then installs nothing and does not stop for it.
 - **Visible and attached browsers**: `open-session --headed` and `--attach`.
 - **The runtime scripts ship with the Codex, Pi and opencode installs and with `install.sh --copy`.**
   Before, the skills there called scripts that were not installed.
@@ -31,6 +33,10 @@ Design in [ADR-0038](./docs/adr/0038-browser-driver-layer.md).
 
 - The Playwright MCP server for Codex, Pi and opencode is pinned to 0.0.88 and uses Playwright's own
   Chromium, so Google Chrome is not needed. Add `"--browser", "chromium"` to an existing entry.
+- A Playwright session log counts only for the run it was written in. An older log in `.playwright-mcp/`
+  used to make a run without any capture look verified.
+- A `cdpEndpoint` must be an http(s) or ws(s) URL, or `host:port`, which is read as http. Pre-flight
+  stops for anything else and never prints a login or token in it.
 - During a run on Claude Code, a raw `agent-browser` shell command is refused. Use `browser.sh`.
 
 **Fixed (older faults)**
@@ -41,6 +47,7 @@ Design in [ADR-0038](./docs/adr/0038-browser-driver-layer.md).
 - `session-preflight.sh` now finds the log where the Playwright server writes it
   (`.playwright-mcp/session-*/session.md`). Before, it looked one folder too high, so Codex, Pi and
   opencode runs got no toolstream unless `QA_SESSION_LOG` was set.
+- `record-evidence.sh --source-ref` no longer refuses a pointer to a large event as naming no event.
 - The reminder about an unjournaled console error now names the error, and stops once it is journaled.
 
 **Measured** on one small run each (eight criteria, `tools/accuracy-harness/fixture`, Sonnet 5.6): both

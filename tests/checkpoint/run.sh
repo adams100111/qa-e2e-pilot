@@ -1496,10 +1496,23 @@ check "CP7: mere presence of a .playwright-mcp/*.md is NOT driver-log" \
   "$(cp_field "$CP7_DIR" cp7 channel)" "none"
 
 # --- CP7b: the current Playwright server writes session-<time>/session.md
-CP7B_DIR="$WORK/cp-pwmcp-nested"; mkdir -p "$CP7B_DIR/.playwright-mcp/session-17"
+CP7B_DIR="$WORK/cp-pwmcp-nested"; mkdir -p "$CP7B_DIR/.playwright-mcp/session-17" "$CP7B_DIR/.qa/runs/cp7b" "$CP7B_DIR/.qa/runs/cp7c"
+echo '{}' > "$CP7B_DIR/.qa/runs/cp7b/run-manifest.json"; cp "$CP7B_DIR/.qa/runs/cp7b/run-manifest.json" "$CP7B_DIR/.qa/runs/cp7c/"
 write_real_session_log "$CP7B_DIR/.playwright-mcp/session-17/session.md"
 ( cd "$CP7B_DIR" || exit 1; unset QA_SESSION_LOG QA_NETWORK_LOG; bash "$SCRIPT" cp7b C1 pass >/dev/null 2>&1 )
 check "CP7b: a session log in its own folder is a driver log" "$(cp_field "$CP7B_DIR" cp7b channel)" "driver-log"
+mkdir "$CP7B_DIR/.playwright-mcp/session-18"; echo '# session' > "$CP7B_DIR/.playwright-mcp/session-18/session.md"; touch -t 203001010000 "$CP7B_DIR/.playwright-mcp/session-18/session.md"
+( cd "$CP7B_DIR" || exit 1; unset QA_SESSION_LOG QA_NETWORK_LOG; bash "$SCRIPT" cp7c C1 pass >/dev/null 2>&1; rm -f .qa/runs/cp7c/toolstream.jsonl; bash "${SCRIPT%/skills/*}/scripts/session-preflight.sh" cp7c > sp.out 2>&1 )
+check "CP7c: a newer log without calls does not hide the good one" "$(cp_field "$CP7B_DIR" cp7c channel)" "driver-log"
+check "CP7c: and session-preflight reads the same log" "$(grep -c "session-17/session.md" "$CP7B_DIR/sp.out")" "1"
+
+# --- CP7d: a log from before the run belongs to another run and is no capture of this one
+CP7D_DIR="$WORK/cp-pwmcp-old"; mkdir -p "$CP7D_DIR/.playwright-mcp/session-1" "$CP7D_DIR/.qa/runs/cp7d"
+write_real_session_log "$CP7D_DIR/.playwright-mcp/session-1/session.md"; cp "$CP7D_DIR/.playwright-mcp/session-1/session.md" "$CP7D_DIR/.playwright-mcp/flat.md"
+touch -t 202001010000 "$CP7D_DIR/.playwright-mcp/session-1/session.md" "$CP7D_DIR/.playwright-mcp/flat.md"; echo '{}' > "$CP7D_DIR/.qa/runs/cp7d/run-manifest.json"
+( cd "$CP7D_DIR" || exit 1; unset QA_SESSION_LOG QA_NETWORK_LOG; bash "$SCRIPT" cp7d C1 pass >/dev/null 2>&1; bash "${SCRIPT%/skills/*}/scripts/session-preflight.sh" cp7d >/dev/null 2>&1 )
+check "CP7d: an old session log is not this run's capture" "$(cp_field "$CP7D_DIR" cp7d channel)" "none"
+check "CP7d: and no toolstream is made from it" "$([[ -s "$CP7D_DIR/.qa/runs/cp7d/toolstream.jsonl" ]] && echo made)" ""
 
 # --- CP8: toolstream WINS over a resolvable driver log (a live-hook
 # toolstream is the channel session-preflight.sh itself refuses to overwrite)

@@ -11,12 +11,14 @@
  *  - A file this script did not write, or that was edited since, is never overwritten or deleted. It is
  *    moved to a free backup name, and removal gives the original back.
  *  - The list can come with someone's project, so its entries are checked and never trusted.
+ *  - One run at a time works on a <dest>; another one waits.
  *  - Links below <dest> that lead out of it are refused, unless --own-folder says that <dest> is the
  *    person's own folder (dotfiles are often linked). A link into this engine is always refused.
  */
-const fs = require('fs'), path = require('path'), crypto = require('crypto');
+const fs = require('fs'), os = require('os'), path = require('path'), crypto = require('crypto');
 
 const ROOT = fs.realpathSync(path.resolve(__dirname, '..'));
+const TMP = '.qa-e2e-pilot-tmp-', GONE = '.removed-qa-e2e-pilot', LOCK = 'scripts/.qa-e2e-pilot-lock';
 const BAK = '.bak-qa-e2e-pilot', EDITED = '.edited-qa-e2e-pilot', LIST = 'scripts/.qa-e2e-pilot-files';
 const DEV_ONLY = /^scripts\/(tests\/.*|build-adapter\.sh|validate-adapters\.sh|run-engine-ci\.sh|check-suite-coverage\.sh|install\.sh|copy-runtime\.(sh|js)|skills\.json)$/;
 const SHIPPED = /^(scripts\/.+|adapters\/census\/.+|harness-profiles\.json|\.qa\/config\.json\.example)$/;
@@ -36,8 +38,48 @@ const at = (rel) => path.join(DEST, rel);
 const safeRel = (rel) => SHIPPED.test(rel) && path.posix.normalize(rel) === rel && !rel.split('/').includes('..') && !rel.includes('\\') && rel !== LIST;
 function freeName(p) { for (let n = 1; ; n++) { const c = n === 1 ? p : p + '.' + n; if (!stat(c)) return c; } }
 function put(p, write) { // whole or not at all
-  const tmp = p + '.tmp-' + process.pid;
+  const tmp = p + TMP + process.pid;
   try { write(tmp); fs.renameSync(tmp, p); } catch (e) { fs.rmSync(tmp, { force: true }); throw e; }
+}
+
+// Move a file aside without ever landing on another one, also when something else makes it just then.
+function moveAside(from, name) {
+  for (;;) {
+    const to = freeName(name);
+    if (stat(from).isFile()) {
+      try { fs.linkSync(from, to); fs.unlinkSync(from); return to; } catch (e) {
+        if (e.code === 'EEXIST') continue;
+        if (!['EPERM', 'ENOTSUP', 'EOPNOTSUPP', 'ENOSYS', 'EXDEV'].includes(e.code) || stat(to)) throw e; // no hard links here
+      }
+    }
+    fs.renameSync(from, to); return to;
+  }
+}
+
+// The lock is a folder that holds one file, named after its holder. Only that very file is ever
+// removed, and the folder only when it is empty, so a late waiter cannot take away the next holder's lock.
+function lock() {
+  const dir = at(LOCK), me = process.pid + '-' + crypto.randomBytes(6).toString('hex') + '@' + os.hostname().replace(/[^\w.-]/g, '_');
+  const until = Date.now() + 60000; let emptySince = 0;
+  const quiet = (fn) => { try { fn(); } catch (e) { /* someone else was first */ } };
+  fs.mkdirSync(path.dirname(dir), { recursive: true });
+  for (;;) {
+    try {
+      fs.mkdirSync(dir); fs.writeFileSync(path.join(dir, me), '', { flag: 'wx' });
+      const release = () => { quiet(() => fs.unlinkSync(path.join(dir, me))); quiet(() => fs.rmdirSync(dir)); };
+      process.on('exit', release); return release;
+    } catch (e) { if (e.code !== 'EEXIST' && e.code !== 'ENOENT') throw e; }
+    let names = []; try { names = fs.readdirSync(dir); } catch (e) { continue; }
+    if (!names.length) { emptySince = emptySince || Date.now(); if (Date.now() - emptySince > 3000) quiet(() => fs.rmdirSync(dir)); } else emptySince = 0;
+    for (const n of names) {
+      const m = /^(\d+)-[0-9a-f]+@(.*)$/.exec(n);
+      if (!m || m[2] !== me.split('@')[1]) continue;
+      let gone = false; try { process.kill(Number(m[1]), 0); } catch (e) { gone = e.code === 'ESRCH'; }
+      if (gone) { quiet(() => fs.unlinkSync(path.join(dir, n))); quiet(() => fs.rmdirSync(dir)); }
+    }
+    if (Date.now() > until) stop('another install or removal is working in ' + DEST + ' (' + dir + '). Nothing was changed.');
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50);
+  }
 }
 
 // The folder that a path really lies in, for the part of it that exists.
@@ -89,8 +131,7 @@ function installOne(rel, files) {
       const original = !f || f.theirs || f.removing || (f.backup !== null && !stat(at(f.backup)));
       const keep = path.relative(DEST, freeName(to + (original ? BAK : EDITED)));
       if (original) { files[rel] = f = { sha: [want], backup: keep }; save(files); }
-      fs.renameSync(to, at(keep));
-      say('kept your ' + to + ' as ' + at(keep));
+      say('kept your ' + to + ' as ' + moveAside(to, at(keep)));
     }
   }
   // Both versions count as ours until the new one is in place.
@@ -108,9 +149,10 @@ function removeOne(rel, files) {
   const st = stat(to);
   if (st && !isOurs(rel, f)) {
     if (!haveBak) { say('left ' + to + ': it was changed after it was installed'); return done(); }
-    const keep = freeName(to + EDITED);
-    fs.renameSync(to, keep); say('kept your changed ' + to + ' as ' + keep);
+    say('kept your changed ' + to + ' as ' + moveAside(to, to + EDITED));
   }
+  // The list may be someone else's: a file this version does not ship is moved aside, not deleted.
+  if (stat(to) && !shipped.includes(rel)) say('moved ' + to + ', which is no longer used, to ' + moveAside(to, to + GONE));
   if (haveBak) { f.removing = true; save(files); fs.renameSync(bak, to); } else if (stat(to)) fs.unlinkSync(to);
   done();
 }
@@ -125,26 +167,37 @@ function sources() {
   return out;
 }
 
+// What an interrupted run left half written.
+function sweep(rels) {
+  for (const d of new Set([LIST, ...rels].map((r) => path.dirname(at(r))))) {
+    let names = []; try { names = fs.readdirSync(d); } catch (e) { continue; }
+    for (const n of names) { const i = n.lastIndexOf(TMP); if (i > 0 && /^\d+$/.test(n.slice(i + TMP.length))) fs.rmSync(path.join(d, n), { force: true }); }
+  }
+}
+
+const shipped = sources();
 let failed = 0;
 const each = (list, fn) => { for (const rel of list) { try { fn(rel); } catch (e) { failed++; process.stderr.write('copy-runtime: ' + at(rel) + ': ' + e.message + '\n'); } } };
 
 if (REMOVE) {
   if (!stat(at(LIST))) process.exit(0);
   checkPlace(LIST);
+  const release = lock();
   const files = load(), rels = Object.keys(files);
-  rels.forEach(checkPlace);
+  rels.forEach(checkPlace); sweep(rels);
   each(rels, (rel) => removeOne(rel, files));
   if (failed) stop(failed + ' file(s) could not be removed. Fix the cause above and run this again.');
-  fs.unlinkSync(at(LIST));
+  fs.rmSync(at(LIST), { force: true }); release();
   for (const d of ['scripts/browser', 'scripts', 'adapters/census', 'adapters', '.qa']) { try { fs.rmdirSync(at(d)); } catch (e) { /* not empty, a link, or not there */ } }
   say('removed the engine\'s runtime files from ' + DEST);
 } else {
   fs.mkdirSync(DEST, { recursive: true });
   if (fs.realpathSync(DEST) === ROOT) stop(DEST + ' is the engine itself', 2);
-  const list = sources();
+  const list = shipped;
   [LIST, ...list].forEach(checkPlace);
+  lock();
   const files = load(), gone = Object.keys(files).filter((r) => !list.includes(r));
-  gone.forEach(checkPlace);
+  gone.forEach(checkPlace); sweep(list.concat(gone));
   for (const rel of list) { const st = stat(at(rel)); if (st && st.isDirectory()) stop(at(rel) + ' is a folder, and a file belongs there. Nothing was changed.'); }
   each(list, (rel) => installOne(rel, files));
   each(gone, (rel) => removeOne(rel, files));               // shipped by an earlier version only

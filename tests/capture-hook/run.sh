@@ -754,7 +754,12 @@ cmdline "jq -n --arg t 'hunter2pw' '{target:\"#p\",text:\$t}' | bash s/browser.s
 cmdline "CLAUDE_PLUGIN_ROOT=/elsewhere bash s/browser.sh browser_click '{}'"; contains "other variables stay visible" "$CL" "/elsewhere"
 cmdline "echo '\"text\":\"'; curl -X DELETE http://h/x; echo '\"}' # browser.sh"; contains "a command between two quotes stays visible" "$CL" "curl -X DELETE"
 cmdline 'bash s/browser.sh browser_type "{\"text\":\"a\\\"zz-tail\"}"'; not_contains "a value with a quote in it is masked to its end" "$CL" "zz-tail"
+cmdline "bash s/browser.sh browser_type '{\"target\":\"#otp\",\"text\":493817}'"; not_contains "a bare number is masked" "$CL" "493817"; contains "and only that" "$CL" "#otp"
+cmdline "jq -n '{target:\"#p\",text:\"S3CRET\"}' | bash s/browser.sh browser_type -"; not_contains "a value under an unquoted name is masked" "$CL" "S3CRET"; contains "and the rest stays" "$CL" "browser_type -"
+cmdline "bash s/browser.sh browser_type '{\"text\":\"it'\\''; zz-tail\"}'; curl http://h/after"; not_contains "a value with a shell-quoted apostrophe is masked to its end" "$CL" "zz-tail"; contains "and the next command stays" "$CL" "curl http://h/after"
+cmdline $'bash s/browser.sh browser_type - <<\'EOF\'\n{"target":"#n","text":"it\'s; zz-doc"}\nEOF\ncurl http://h/next'; not_contains "so is one in a heredoc" "$CL" "zz-doc"; contains "and what follows stays" "$CL" "curl http://h/next"
+S0=$SECONDS; node -e 'const {maskCommand,maskBody}=require(process.argv[1]);maskCommand("browser.sh \"text\":\""+"\\\\\"".repeat(100000));maskCommand("\\".repeat(200000));maskBody("name=\"a\"\r\n".repeat(20000))' "$ROOT/scripts/browser/mask.js"; check "masking long input is quick" "$(( SECONDS - S0 < 5 ))" "1"
 check "an oversized call is still recorded" "$(grep -c mcp__pw__browser_evaluate "$(TF)")" "1"
-check "browser.sh calls are still listed" "$(jq -rs '[.[]|select(.tool=="Bash")]|length' "$(TF)")" "8"
+check "browser.sh calls are still listed" "$(jq -rs '[.[]|select(.tool=="Bash")]|length' "$(TF)")" "12"
 
 echo "---"; echo "PASS=$PASS FAIL=$FAIL"; [[ "$FAIL" -eq 0 ]]

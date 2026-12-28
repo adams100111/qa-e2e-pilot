@@ -299,6 +299,12 @@ for i in 1 2 3 4; do b browser_evaluate '{"function":"() => 1"}' >/dev/null & b 
 check "calls at the same time keep one correct record" "$(node "$ROOT/skills/driving-browser-qa/scripts/parse-session-log.js" "$WORK/p/$(b session-log | jq -r .path)" | jq '[.[]|select(.mutating)]|length')" "0"
 echo '{}' > "$FAKE_AB_DIR/sessions.json"; b browser_click '{"target":"#a"}' >/dev/null
 contains "a lost session leaves a gap in the step log" "$(node "$ROOT/skills/driving-browser-qa/scripts/parse-session-log.js" "$WORK/p/$(b session-log | jq -r .path)")" "has a gap"
+fresh; b browser_navigate '{"url":"http://app.test/1"}' >/dev/null; S="$(jq -r .name "$Z/browser-session-main.json")"; b browser_click '{"target":"#a"}' >/dev/null
+"$QA_BROWSER_BIN" --session "$S" --json click '#RAW' >/dev/null; mkdir "$Z/browser-steps-main.json.tmp"; b browser_click '{"target":"#mine"}' >/dev/null; rmdir "$Z/browser-steps-main.json.tmp"
+b session-log >/dev/null; check "a failed write of the step log loses no step" "$(jq -r '[.steps[]|select(.command|test("RAW|mine"))|"\(.command) \(.ours)"]|join(",")' "$Z/browser-steps-main.json")" "click #RAW false,click #mine true"
+echo '{"steps":[{' > "$Z/browser-steps-main.json"; b browser_click '{"target":"#b"}' >/dev/null; check "an unreadable step log starts again with a gap" "$(jq -r '.steps[0].gap' "$Z/browser-steps-main.json")" "true"
+mkdir "$Z/browser-steps-main.json.tmp"; b close-run >/dev/null; rmdir "$Z/browser-steps-main.json.tmp"; check "the browser is closed even when the log cannot be written" "$(jq length "$FAKE_AB_DIR/sessions.json")" "0"
+fresh; b browser_navigate '{"url":"http://app.test/1"}' >/dev/null; b browser_type '{"target":"#otp","text":493817}' >/dev/null; not_contains "a numeric secret is masked in the act's record" "$(TS)" "493817"
 mkdir -p "$Z/.browser-lane-main.lock"; (exec true) & D=$!; wait $D; echo $D > "$Z/.browser-lane-main.lock/pid"
 for i in 1 2 3 4 5 6; do b browser_evaluate '{"function":"() => 2"}' >/dev/null || echo bad >> "$WORK/lockbad" & done; wait; check "a dead command's lock is taken over cleanly" "$([[ -e "$WORK/lockbad" ]] && echo bad; ls -a "$Z" | grep -c 'lock')" "0"
 mkdir -p "$WORK/p/sub"; OUT="$(cd "$WORK/p/sub" && bash "$B" browser_click '{"target":"#a"}' 2>&1)"; check "another directory is refused" "$?" 2; contains "and the right one named" "$OUT" "$WORK/p"

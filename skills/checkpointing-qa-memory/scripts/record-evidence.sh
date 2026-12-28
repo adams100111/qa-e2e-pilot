@@ -151,7 +151,9 @@ SOURCE_REF_HELP="pass --source-ref seq:<N> naming the toolstream event (its \"se
 toolstream_has_seq() {
   local tsf="$1" n="$2"
   if has_jq; then
-    jq -R -e --argjson n "$n" 'try (fromjson | select(type == "object" and .seq == $n)) catch empty' "$tsf" 2>/dev/null | grep -q .
+    # No pipe into `grep -q`: it stops reading at the first line, and under pipefail a large event then
+    # counts as not found, because jq dies writing the rest of it.
+    jq -n -R -e --argjson n "$n" 'any(inputs; try (fromjson | type == "object" and .seq == $n) catch false)' "$tsf" >/dev/null 2>&1
   else
     python3 - "$tsf" "$n" <<'PYEOF'
 import json, sys

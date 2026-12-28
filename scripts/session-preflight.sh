@@ -89,27 +89,12 @@ SCRIPT_DIR="${BASH_SOURCE[0]%/*}"
 CONVERTER="${SCRIPT_DIR}/../skills/driving-browser-qa/scripts/session-to-toolstream.js"
 TOOLSTREAM_SH="${SCRIPT_DIR}/toolstream.sh"
 
-# resolve_session_log -> stdout the resolved session log path, or nothing
-# if none is resolvable. $QA_SESSION_LOG wins when set (and exists); else
-# the newest session log under .playwright-mcp/ (mtime order, matches every
-# harness profile's --save-session --output-dir convention).
+# resolve_session_log <run-id> -> stdout the session log that belongs to this run, or nothing
+# (scripts/session-log.js, shared with checkpoint.sh's capture canary).
 resolve_session_log() {
-  if [[ -n "${QA_SESSION_LOG:-}" ]]; then
-    if [[ -f "$QA_SESSION_LOG" ]]; then
-      echo "$QA_SESSION_LOG"
-      return 0
-    fi
-    return 1
-  fi
-  if [[ -d ".playwright-mcp" ]]; then
-    local newest
-    newest="$(ls -t .playwright-mcp/session-*/session.md .playwright-mcp/*.md 2>/dev/null | head -1 || true)"
-    if [[ -n "$newest" && -f "$newest" ]]; then
-      echo "$newest"
-      return 0
-    fi
-  fi
-  return 1
+  local log
+  log="$(node "${SCRIPT_DIR}/session-log.js" "$1" 2>/dev/null)" || return 1
+  [[ -n "$log" ]] && echo "$log"
 }
 
 main() {
@@ -124,15 +109,15 @@ main() {
   fi
 
   local session_log
-  if ! session_log="$(resolve_session_log)"; then
-    echo "session-preflight: no session log for ${run_id} — qa-verify will run with no toolstream (honest degrade)"
-    exit 0
-  fi
-
   command -v node >/dev/null 2>&1 || {
     echo "session-preflight: node not available — cannot derive a toolstream for ${run_id} — qa-verify will run with no toolstream (honest degrade)"
     exit 0
   }
+
+  if ! session_log="$(resolve_session_log "$run_id")"; then
+    echo "session-preflight: no session log for ${run_id} — qa-verify will run with no toolstream (honest degrade)"
+    exit 0
+  fi
 
   local events
   events="$(node "$CONVERTER" "$session_log")" || die "session-preflight: session-to-toolstream.js failed on ${session_log}"

@@ -271,13 +271,23 @@ new; echo mine > "$F"; cr; node -e 'const p=process.argv[1],fs=require("fs"),d=J
 cr --remove; check "a removal stopped after giving a file back does not delete it" "$(cat "$F")" "mine"
 new; echo mine > "$F"; cat > "$W/die.js" <<'JS'
 const fs = require('fs'), n = Number(process.env.DIE_AT); let i = 0;
-for (const f of ['renameSync', 'unlinkSync', 'copyFileSync']) { const o = fs[f]; fs[f] = (...a) => { if (++i === n) process.kill(process.pid, 'SIGKILL'); return o.apply(fs, a); }; }
+for (const f of ['renameSync', 'unlinkSync', 'copyFileSync', 'linkSync']) { const o = fs[f]; fs[f] = (...a) => { if (++i === n) process.kill(process.pid, 'SIGKILL'); return o.apply(fs, a); }; }
 JS
 LOST=""; for n in $(seq 1 24); do for then in "" --remove; do
   new; echo mine > "$F"; DIE_AT=$n NODE_OPTIONS="--require $W/die.js" cr; echo a2 > "$E/scripts/a.sh"; cr $then; [ -n "$then" ] || { [ "$(cat "$F")" = a2 ] || LOST="$LOST install:$n"; cr --remove; }
   [ "$(cat "$F" 2>/dev/null)" = mine ] || LOST="$LOST stop:$n$then"
   new; echo mine > "$F"; cr; DIE_AT=$n NODE_OPTIONS="--require $W/die.js" cr --remove; cr --remove; [ "$(cat "$F" 2>/dev/null)" = mine ] || LOST="$LOST remove:$n"
 done; done; check "a stop at any step loses nothing" "$LOST" ""
+check "and leaves no half-written files" "$(find "$D" -name '*qa-e2e-pilot-tmp-*' -o -name '*pilot-lock' | wc -l | tr -d ' ')" "0"
+cat > "$W/slow.js" <<'JS'
+const fs = require('fs'); for (const f of ['renameSync', 'linkSync']) { const o = fs[f]; fs[f] = (...a) => { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, Math.random() * 12); return o.apply(fs, a); }; }
+JS
+LOST=""; for n in 1 2 3 4 5 6; do new; echo mine > "$F"
+  for i in 1 2 3 4; do NODE_OPTIONS="--require $W/slow.js" bash "$E/scripts/copy-runtime.sh" "$D" >/dev/null 2>&1 & done; wait
+  [ "$(cat "$F")" = a1 ] || LOST="$LOST install:$n"; cr --remove; [ "$(cat "$F" 2>/dev/null)" = mine ] || LOST="$LOST lost:$n"
+done; check "installs at the same time lose nothing" "$LOST" ""
+new; echo x > "$D/scripts/deploy.sh"; H="$(node -e 'console.log(require("crypto").createHash("sha256").update("x\n").digest("hex"))')"
+echo "{\"files\":{\"scripts/deploy.sh\":{\"sha\":[\"$H\"],\"backup\":null}}}" > "$D/scripts/.qa-e2e-pilot-files"; cr; check "a listed file that we do not ship is moved aside, not deleted" "$(cat "$D/scripts/deploy.sh.removed-qa-e2e-pilot")" "x"
 new; echo mine > "$F"; echo older > "$F.bak-qa-e2e-pilot"; cr; cr --remove; check "a backup that was already there stays" "$(cat "$F.bak-qa-e2e-pilot"; cat "$F")" "older
 mine"
 new; cr; echo edited > "$F"; echo a2 > "$E/scripts/a.sh"; cr; check "an edited file is kept at a reinstall" "$(cat "$F.edited-qa-e2e-pilot"; cat "$F")" "edited

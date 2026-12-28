@@ -269,14 +269,14 @@ finding_nudge() {
       | .seq as $s | (($cur - $s)) as $d
       | select($d > 0 and ($d % $n) == 0 and $d <= (3 * $n))
       | (.observed.network // [])[]?, (.observed.console // [])[]? | select(type == "object")
-      | if has("level") then select(.level == "error") | ["console", ($s|tostring), "", "", "", (.text | sane | .[0:200])]
+      | if has("level") then select(.level == "error") | ["console", ($s|tostring), "", "", "", (.text | sane | .[0:200]), (.text | sane | gsub(" +"; " ") | .[0:60])]
         else select(((.status | type) == "number" and .status >= 500) or (.status == "unhandled-exception") or (.status == "page-crash"))
              | ["net", ($s|tostring), (.method | sane), (.url | sane), (.status | tostring), ""]
         end
-      | @tsv' 2>/dev/null)"
+      | join("\t")' 2>/dev/null)"
   else
     cands="$(grep '"observed":' "$tsf" 2>/dev/null | python3 -c '
-import json, sys
+import json, re, sys
 cur, n = int(sys.argv[1]), int(sys.argv[2])
 def sane(v):
     return v.replace("\t", " ").replace("\n", " ").replace("\r", " ") if isinstance(v, str) else ""
@@ -299,7 +299,7 @@ for line in sys.stdin:
             print("\t".join(["net", str(e["seq"]), sane(r.get("method")), sane(r.get("url")), str(st), ""]))
     for r in (ob.get("console") or []):
         if isinstance(r, dict) and r.get("level") == "error":
-            print("\t".join(["console", str(e["seq"]), "", "", "", sane(r.get("text"))[:200]]))
+            print("\t".join(["console", str(e["seq"]), "", "", "", sane(r.get("text"))[:200], re.sub(" +", " ", sane(r.get("text")))[:60]]))
 ' "$cur" "$n" 2>/dev/null)"
   fi
   [[ -z "$cands" ]] && return 0
@@ -330,10 +330,10 @@ for line in sys.stdin:
     fi
   fi
 
-  local kind seq method url status text key cls age
+  local kind seq method url status text start key cls age
   # Split on a character that is not white space: `read` merges empty tab-separated fields, and a
   # console row has three of them, so its text would land in the wrong field.
-  while IFS=$'\037' read -r kind seq method url status text; do
+  while IFS=$'\037' read -r kind seq method url status text start; do
     [[ -z "$kind" ]] && continue
     if [[ "$kind" == "net" ]]; then
       key="net"$'\t'"${url:0:1024}"$'\t'"${status}"
@@ -341,7 +341,7 @@ for line in sys.stdin:
       cls="$(bash "${ROOT}/scripts/classify-finding.sh" "$cfg_path" "$url" "$status" 2>/dev/null | tr '\n' ' ')"
       [[ "$cls" == *"originClass=in-scope"* && "$cls" == *"statusClass=fatal"* ]] || continue
     else
-      key="console"$'\t'"$(printf '%s' "$text" | tr -s ' \t' ' ' | cut -c1-60)"
+      key="console"$'\t'"${start}"
       printf '%s\n' "$journaled" | grep -qxF -- "$key" && continue
     fi
     age=$(( cur - seq ))

@@ -35,28 +35,65 @@ function maskBody(body) {
   try { const v = JSON.parse(body); if (v && typeof v === 'object') return JSON.stringify(walk(v)); } catch (e) { /* not JSON */ }
   // form data, multipart fields, or JSON that was cut off
   return maskPairs(body)
-    .replace(/(name="([^"]+)"\r?\n(?:[^\r\n]+\r?\n)*\r?\n)([^\r\n]*)/g, (m, head, k) => (isSecret(k) ? head + '<redacted>' : m))
+    .replace(/(name="([^"]+)"\r?\n(?:[^\r\n]{1,1000}\r?\n){0,8}\r?\n)([^\r\n]*)/g, (m, head, k) => (isSecret(k) ? head + '<redacted>' : m))
     .replace(/("([^"\\]{1,64})"\s*:\s*")((?:[^"\\]|\\.)*)/g, (m, head, k) => (isSecret(k) ? head + '<redacted>' : m));
 }
 
 // A shell command that calls browser.sh: take out what is typed into the page and the secrets handed
 // over beside it, and keep the rest of the command as it was.
 const SHELL_VALUE = String.raw`('(?:[^']|'\\'')*'|"(?:[^"\\]|\\[\s\S])*"|[^\s;&|]+)`;
+// Where the quoted parts of a shell command end. 'it'\''s' and "a"'b' are one part. A heredoc body is
+// not shell text, so quotes in it mean nothing here.
+function quotedParts(s) {
+  const parts = [];
+  let i = 0;
+  while (i < s.length) {
+    const c = s[i];
+    if (c === '\\') { i += 2; continue; }
+    if (c === '<' && s[i + 1] === '<') {
+      const h = /^<<-?[ \t]*(['"]?)(\w+)\1/.exec(s.slice(i, i + 200));
+      if (h) {
+        const from = s.indexOf('\n', i); if (from < 0) return parts;
+        const end = new RegExp('\\n[ \\t]*' + h[2] + '(?=\\n|$)', 'g'); end.lastIndex = from;
+        const m = end.exec(s); if (!m) return parts;
+        i = m.index + m[0].length; continue;
+      }
+    }
+    if (c !== "'" && c !== '"') { i++; continue; }
+    const start = i;
+    for (;;) {
+      const q = s[i++];
+      if (q === "'") { const e = s.indexOf("'", i); i = e < 0 ? s.length : e + 1; } else { while (i < s.length && s[i] !== '"') i += s[i] === '\\' ? 2 : 1; i++; }
+      while (s[i] === '\\' && i + 1 < s.length) i += 2;
+      if (s[i] !== "'" && s[i] !== '"') break;
+    }
+    parts.push([start, Math.min(i, s.length)]);
+  }
+  return parts;
+}
+
 function maskCommand(command) {
   let s = String(command);
-  const named = new Set([...s.matchAll(/\\*"(?:text|value)Env\\*"\s*:\s*\\*"(\w+)/g)].map((m) => m[1]));
+  const named = new Set([...s.matchAll(/(?:text|value)Env\\{0,16}["']?\s{0,20}:\s{0,20}\\{0,16}["']?(\w+)/g)].map((m) => m[1]));
   s = s.replace(new RegExp(String.raw`(^|[\s;&|(])(\w+)=` + SHELL_VALUE, 'g'), (m, pre, k) => (named.has(k) || isSecret(k) ? pre + k + '=<redacted>' : m));
   s = s.replace(new RegExp(String.raw`(--arg(?:json)?\s+\w+\s+)` + SHELL_VALUE, 'g'), (m, head) => head + '<typed value>');
-  let out = '', at = 0;
-  for (const m of s.matchAll(/(\\*)"(?:text|value|promptText)\\*"\s*:\s*(\\*)"/g)) {
+  const parts = quotedParts(s);
+  let out = '', at = 0, p = 0;
+  // the name with or without quotes (JSON, jq), then a quoted value of any escape depth, or a bare one
+  for (const m of s.matchAll(/(?<![\w$.-])(?:text|value|promptText)(?:\\{0,16}["'])?\s{0,20}:\s{0,20}(?:(\\{0,16})(["'])|(?=[^\s"'\\]))/g)) {
     if (m.index < at) continue;
-    const start = m.index + m[0].length, depth = m[2].length;
+    const start = m.index + m[0].length;
+    while (p < parts.length && parts[p][1] <= m.index) p++;
+    const limit = p < parts.length && parts[p][0] < m.index && parts[p][1] > start ? parts[p][1] - 1 : s.length;
     let end = start;
-    for (; end < s.length; end++) {
-      // the closing quote is escaped exactly as deep as the opening one
-      if (s[end] === '"') { let n = 0; while (s[end - 1 - n] === '\\') n++; if (n === depth) { end -= n; break; } }
-      if (s[end] === "'" && /^'\s*[;&|\n]/.test(s.slice(end, end + 40))) break; // the shell string ended here
-    }
+    if (m[2]) {
+      const depth = m[1].length;
+      for (let n = 0; end < limit; end++) {
+        if (s[end] === '\\') { n++; continue; }
+        if (s[end] === m[2] && n === depth) { end -= n; break; } // closed at the depth it was opened
+        n = 0;
+      }
+    } else while (end < limit && !/[\s,}\]'"]/.test(s[end])) end++;
     out += s.slice(at, start) + '<typed value>'; at = end;
   }
   return out + s.slice(at);

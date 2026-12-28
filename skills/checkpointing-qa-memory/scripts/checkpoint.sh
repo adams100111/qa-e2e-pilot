@@ -286,7 +286,7 @@ detect_capture_channel() {
     return 0
   fi
   local session_log
-  session_log="$(resolve_session_log_mirror)"
+  session_log="$(resolve_session_log_for "$run_id")"
   if [[ -n "$session_log" ]] && session_log_yields_events "$session_log"; then
     echo "driver-log"
     return 0
@@ -329,49 +329,14 @@ driver_network_log_resolvable() {
   return 1
 }
 
-# resolve_session_log_mirror -> stdout the resolved --save-session log, or
-# nothing. Follows scripts/session-preflight.sh's resolve_session_log
-# (QA_SESSION_LOG when it names the log — an explicit setting never falls
-# back — else any *.md under .playwright-mcp/, the --output-dir every harness
-# profile uses for --save-session), with ONE DELIBERATE DIVERGENCE:
-#
-#   `-s` (a WRITTEN LINE), not `-f` (mere existence).
-#
-# That operator IS the Wave-2 Critical. Spec §3 I1a and §5.6 are explicit:
-# "Capture is proven live, not merely configured … a written line is
-# evidence", and "the probe asserts that the capture path is actually
-# PRODUCING lines". An empty session.md produces nothing, so it is not a
-# channel — even though session-preflight.sh will happily "resolve" it and
-# then derive zero events. The realistic trigger is not synthetic: on a host
-# with no node, session-preflight.sh:131 exits 0 as an honest degrade, so an
-# empty (or unconvertible) log sits there converting to nothing forever.
-#
-# The `-s` is necessary but NOT sufficient — a NON-empty log that converts to
-# zero events is equally not capture — which is why every caller pairs this
-# with session_log_yields_events below. HONEST NOTE ON ITS CURRENT WEIGHT:
-# with that conversion gate in place the `-s` is a cheap early-out and a
-# second line of defence, not the sole load-bearing guard — reverting it to
-# `-f` on its own changes no observable behaviour, because an empty log
-# converts to zero events anyway (measured: tests/checkpoint is byte-identical
-# either way). It is kept because it states the invariant at the point of the
-# test, and because it holds the line if the conversion gate is ever loosened.
-# `-f &&` is paired with it deliberately: `-s` alone is TRUE for a non-empty
-# DIRECTORY, and a directory is not a session log.
-resolve_session_log_mirror() {
-  local candidate
-  if [[ -n "${QA_SESSION_LOG:-}" ]]; then
-    if [[ -f "$QA_SESSION_LOG" && -s "$QA_SESSION_LOG" ]]; then
-      echo "$QA_SESSION_LOG"
-    fi
-    return 0
-  fi
-  for candidate in .playwright-mcp/session-*/session.md .playwright-mcp/*.md; do
-    if [[ -f "$candidate" && -s "$candidate" ]]; then
-      echo "$candidate"
-      return 0
-    fi
-  done
-  return 0
+# resolve_session_log_for <run-id> -> stdout the --save-session log that belongs to this run, or nothing.
+# The answer comes from scripts/session-log.js, which session-preflight.sh uses too, so the canary
+# never names a log that would not be converted, nor one that another run wrote.
+resolve_session_log_for() {
+  command -v node >/dev/null 2>&1 || return 0
+  local here="${BASH_SOURCE[0]%/*}"
+  [[ "$here" == "${BASH_SOURCE[0]}" ]] && here="."
+  node "${here}/../../../scripts/session-log.js" "$1" 2>/dev/null || true
 }
 
 # session_log_yields_events <session-log> -> 0 when session-to-toolstream.js

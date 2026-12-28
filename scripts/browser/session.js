@@ -160,28 +160,45 @@ class Session {
   // written yet, so the file survives a session that is closed and opened again.
   harvest() {
     if (!this.stepLog) return { steps: [] };
-    let doc = { format: 'agent-browser-steps', steps: [] };
-    if (fs.existsSync(this.logFile)) doc = JSON.parse(fs.readFileSync(this.logFile, 'utf8'));
+    const doc = this.readLog();
+    // The record moves on only once the file is written: until then the same steps are read again.
+    let upTo = this.rec.harvested || 0, calls = this.rec.calls.slice();
     if (this.rec.open) {
-      const mine = new Map(this.rec.calls.map((c) => [c.seq, c]));
-      const done = this.rec.harvested || 0;
+      const mine = new Map(calls.map((c) => [c.seq, c]));
+      const done = upTo;
       for (const s of this.steps()) {
         if (s.seq <= done) continue;
-        this.rec.harvested = s.seq;
+        upTo = s.seq;
         let c = mine.get(s.seq);
         if (!c) { // a command that timed out here can still finish in the daemon
-          const i = this.rec.calls.findIndex((x) => x.seq === null && String(s.command).split(' ')[0] === x.verb);
-          if (i >= 0) c = this.rec.calls.splice(i, 1)[0];
+          const i = calls.findIndex((x) => x.seq === null && String(s.command).split(' ')[0] === x.verb);
+          if (i >= 0) c = calls.splice(i, 1)[0];
         }
         const step = { command: maskPairs(s.command), url: maskUrl(s.url), ok: s.ok, ours: !!c };
         if (c && c.payload !== undefined) step.payload = c.payload;
         doc.steps.push(step);
       }
-      this.rec.calls = this.rec.calls.filter((c) => c.seq === null || c.seq > (this.rec.harvested || 0));
+      calls = calls.filter((c) => c.seq === null || c.seq > upTo);
     }
-    fs.mkdirSync(this.dir, { recursive: true });
-    fs.writeFileSync(this.logFile, JSON.stringify(doc, null, 1) + '\n');
+    this.writeLog(doc);
+    this.rec.harvested = upTo; this.rec.calls = calls;
     return doc;
+  }
+
+  // A log that cannot be read is set aside, and the new one begins with a gap: what it held is unknown.
+  readLog() {
+    const fresh = { format: 'agent-browser-steps', steps: [] };
+    if (!fs.existsSync(this.logFile)) return fresh;
+    const text = fs.readFileSync(this.logFile, 'utf8');
+    try { const d = JSON.parse(text); if (d && Array.isArray(d.steps)) return d; } catch (e) { /* damaged */ }
+    fs.renameSync(this.logFile, this.logFile + '.damaged-' + Date.now());
+    fresh.steps.push({ command: 'gap', gap: true });
+    return fresh;
+  }
+  writeLog(doc) { // whole or not at all
+    fs.mkdirSync(this.dir, { recursive: true });
+    const tmp = this.logFile + '.tmp';
+    fs.writeFileSync(tmp, JSON.stringify(doc, null, 1) + '\n'); fs.renameSync(tmp, this.logFile);
   }
 
   // An act another tool made on this browser for us (the Playwright fallback): not in the daemon's log.
@@ -189,17 +206,16 @@ class Session {
     if (!this.stepLog) return;
     const doc = this.harvest();
     doc.steps.push({ command, url: maskUrl(url), ok: true, ours: true, via: 'playwright' });
-    fs.writeFileSync(this.logFile, JSON.stringify(doc, null, 1) + '\n');
+    this.writeLog(doc);
   }
 
   // The browser is gone and its unread steps with it: say so in the log, so no criterion that spans
   // this moment can be called independently checked.
   lost() {
     if (this.stepLog) {
-      let doc = { format: 'agent-browser-steps', steps: [] };
-      if (fs.existsSync(this.logFile)) doc = JSON.parse(fs.readFileSync(this.logFile, 'utf8'));
+      const doc = this.readLog();
       doc.steps.push({ command: 'gap', gap: true });
-      fs.writeFileSync(this.logFile, JSON.stringify(doc, null, 1) + '\n');
+      this.writeLog(doc);
     }
     this.event('session-lost', { url: this.rec.url });
     this.reset();
@@ -210,7 +226,13 @@ class Session {
 
   close() {
     if (!this.rec.open) return false;
-    if (this.alive()) { this.harvest(); this.send(['close']); this.reset(); } else this.lost();
+    if (this.alive()) {
+      let failed = null;
+      try { this.harvest(); } catch (e) { failed = e; }
+      this.send(['close']);                         // whatever the log does, no browser is left running
+      if (failed) { this.lost(); throw failed; }
+      this.reset();
+    } else this.lost();
     this.event('session-closed'); this.save();
     return true;
   }
