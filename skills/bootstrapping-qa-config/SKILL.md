@@ -52,7 +52,11 @@ Ask these, each **pre-filled** with the inference from Step 1. In Claude Code us
    `--seedable-marker`. If the user answered "no" to Q4, skip this question
    entirely — leave the marker empty (the default).
 
-Do not ask about drivers (default = managed Playwright) or the stack (detected).
+Do not ask about the browser driver or the stack (detected). The script writes
+`browser: { driver: "both", autoInstall: true, agentBrowserPath: "" }`: agent-browser
+drives, and Playwright covers what it cannot do. An existing `browser` block is kept.
+A config with its own `drivers[]` and no `browser.driver` stays on Playwright: the
+script keeps those entries, adds no `browser` block, and prints how to choose.
 
 Q1-Q4 are independent, so one flat batch is correct for them; Q5 is a
 follow-up that only applies when Q4 = yes (still asked in the same batch
