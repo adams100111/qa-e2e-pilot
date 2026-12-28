@@ -10,7 +10,8 @@ the qa-e2e-pilot engine** — qa-kit only orchestrates the steps.
 1. **The engine Pi adapter installed FIRST** into the same project: `bash harnesses/pi/install-pi.sh <project>`.
    qa-kit reuses the engine's skills at `.pi/agents/skills/` **by bare name** — it never vendors or copies them
    (ADR-0001). `install-pi.sh` aborts if that skills dir is absent.
-2. A Pi CLI/runtime with `pi-mcp-adapter` (the engine adapter wires the `playwright-qa` MCP server).
+2. A Pi CLI/runtime with `pi-mcp-adapter` (the engine adapter wires the `playwright-qa` MCP server,
+   used when `browser.driver` is `playwright`; the default driver needs only the shell).
 3. `python3` (the qa-kit scripts prefer `jq`, fall back to `python3`).
 
 ## Install

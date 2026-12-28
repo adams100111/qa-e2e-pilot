@@ -93,7 +93,8 @@ Three levels, nearest wins: the spec, then the project, then the machine.
 The ClickUp API cannot add custom fields or list statuses. `/qa-tracker` offers to do those clicks
 after `init` or `spec-init` lists them, and `/qa-tracker --clicks [--spec <target>]` runs the step on
 its own to finish or resume them. It needs a browser window on your own screen: the agent opens
-ClickUp there with the Playwright browser tools, you sign in yourself (it never sees or types your
+ClickUp there with the engine's browser driver (agent-browser with a visible window, or the Playwright
+browser tools when `browser.driver` is `playwright`), you sign in yourself (it never sees or types your
 password or two-factor code), and it adds one field or status at a time. It finds each control from a
 page snapshot, adds only what the plan names, on the folder and lists the plan names, and never
 deletes, renames or edits anything. After each click it reads the list or folder back through the API

@@ -169,7 +169,14 @@ listed clicks by hand and run `init --apply` again, which reads the ids back int
 
 This does the `MANUAL` steps for the person in a browser they can see, one at a time, and checks
 each one through the ClickUp API.
-It uses {{BROWSER_TOOLS}}.
+It uses the browser driver the engine resolved for this project. Load
+`{{SKILL_REF:driving-browser-qa}}` for its base directory; the driver command is
+`<that directory>/../../scripts/browser.sh`. Run `bash <that command> driver` once:
+- `both` or `agent-browser`: run every browser call below as
+  `bash <that command> <capability> '<json>' --lane clicks`. The `clicks` session is separate from
+  any QA run's session. Give the calls a long timeout. Never call `agent-browser` directly.
+- `playwright`: use {{BROWSER_TOOLS}}.
+
 It needs a visible browser on the person's own screen, because the person signs in there
 themselves. Say so when you offer it.
 
@@ -178,7 +185,8 @@ Under `autonomousSetup`, do not offer it: nobody is there to sign in. Print the 
 Rules for the whole step:
 - Never read, type, paste or store the person's ClickUp password, two-factor code or any sign-in
   detail. Never fill a field on a sign-in, two-factor or single sign-on page, and take no snapshot or
-  screenshot while one is open. Never save the browser's session, cookies or storage.
+  screenshot while one is open. Never save the browser's session, cookies or storage
+  (no `save-state`, no `--state`).
 - Never delete, rename, archive, move or edit anything that exists in ClickUp. Only add the fields
   and statuses the plan names, with exactly its names, types and options. If a dialog would remove
   or rename a status or a field, cancel it and stop.
@@ -201,13 +209,16 @@ Rules for the whole step:
 2. **Offer.** Say: "I can do these <N> clicks for you in a browser you can see. You sign in to
    ClickUp yourself; I never see or type your password." If the person says no, print the `MANUAL`
    lines and stop.
-3. **Check the browser is visible.** Open `https://app.clickup.com`. Run `browser_evaluate` with
+3. **Open a window the person can see, and check it.** On agent-browser first run
+   `bash <that command> open-session --headed --lane clicks`. Then open `https://app.clickup.com`
+   (`browser_navigate`). Run `browser_evaluate` with
    `() => navigator.userAgent`: `HeadlessChrome` in the answer means a headless browser. Then ask
-   "Do you see a browser window with ClickUp open?" Headless, or a no, means the browser server
-   was started with `--headless`, or it runs on another machine (this session runs over SSH, in a
-   container or in the cloud, or the server attaches to a remote browser through `--cdp-endpoint`).
-   Then stop: say which, print the `MANUAL` lines, and say what fixes it (run the browser server on
-   the person's own machine without `--headless`).
+   "Do you see a browser window with ClickUp open?" Headless, a no, or a command that fails to open the
+   window means the browser is not on the person's screen: this session runs over SSH, in a container
+   or in the cloud; the project attaches to a browser on another machine; or, on Playwright, the
+   browser server was started with `--headless`. Then stop: close the session, say which, relay the
+   command's message, print the `MANUAL` lines, and say what fixes it (run this command on the person's own machine; on
+   Playwright also without `--headless`).
 4. **Sign in.** Ask the person to sign in in that window, two-factor step included, and to tell you
    when they are done. Wait for them. Then take one snapshot: the workspace sidebar must show. A
    sign-in page means they are not done: ask again.
@@ -228,6 +239,9 @@ Rules for the whole step:
 
    When you stop, say at which step and why, then print every item not done yet as the old click
    list (`MANUAL\t<n>. <text>`), and tell the person to do those by hand. Then go to step 6.
+   Close the browser when the items are done and whenever you stop:
+   `bash <that command> browser_close '{}' --lane clicks` on agent-browser, `browser_close` on
+   Playwright. Never `close-run`: it would close the sessions of a QA run that is still open.
 6. **Finish.** Run `init --apply` (or `spec-init --spec <target>` dry, then with `--apply`): it
    reads the new ids back into the config and makes the views that were waiting for a field. When this
    runs from "6. ClickUp only" above, the person's yes to `--apply` covers it; with `--clicks`, ask first. Say
