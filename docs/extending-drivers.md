@@ -50,7 +50,9 @@ Install/configure the MCP server so its tools are reachable (e.g. `stagehand:*` 
 - `id` — the label shown in pre-flight output.
 - `server` — the MCP server providing the browser tools for this driver.
 - `preset` — `managed | windows+wsl | windows | wsl | linux | mac` (resolves a CDP endpoint for attached browsers; `managed` for a browser the driver starts).
-- `cdpEndpoint` — optional explicit override of the preset-resolved endpoint.
+- `cdpEndpoint` — optional explicit override of the preset-resolved endpoint. It must be an
+  `http://`, `https://`, `ws://` or `wss://` URL, or pre-flight stops; percent-encode special characters
+  in a password. Pre-flight prints only its scheme, host and port.
 
 `browser.driver` wins over this list. To drive with an MCP server of your own, set it to `playwright`,
 which means "call the MCP tools directly".

@@ -151,6 +151,34 @@ check "without node: still exits 0" "$RC" "0"
 contains "without node: warns that the driver was not checked" "$OUT" "node not found"
 contains "without node: the save-session check still runs" "$OUT" "save-session: absent"
 
+# --- cdpEndpoint: a URL, never an option, and never printed with its credentials
+# NOJQ and NONODE: the same checks must hold in every reader. Only curl's arguments are looked at.
+NOJQ="$WORK/nojq"; mkdir -p "$NOJQ" "$WORK/curl"; cp -P "$TOOLS"/* "$NOJQ/"; rm "$NOJQ/jq"
+printf '#!/usr/bin/env bash\nfor a in "$@"; do printf "[%%s]" "$a"; done >> "$CURL_LOG"; echo >> "$CURL_LOG"\nexec "%s" "$@"\n' "$TOOLS/curl" > "$WORK/curl/curl"; chmod +x "$WORK/curl/curl"
+export CURL_LOG="$WORK/curl.log"
+ep() { cfg "{$URL,\"browser\":{\"driver\":\"agent-browser\"},\"drivers\":[{\"id\":\"mine\",\"cdpEndpoint\":\"$1\"}]}"; }
+for reader in "node and jq:$TOOLS" "no jq:$NOJQ" "no node:$NONODE"; do
+  name="${reader%%:*}"; P="$WORK/curl:$BIN:${reader#*:}"
+  ep "http://kim:s3cret@127.0.0.1:$PORT/s3cret?token=s3cret"; : > "$CURL_LOG"
+  OUT="$(pf PATH="$P")"; RC=$?
+  check "$name: an endpoint with credentials: runs" "$RC" "0"
+  contains "$name: the endpoint is named" "$OUT" "CDP at http://127.0.0.1:$PORT"
+  not_contains "$name: the password and token are not printed" "$OUT" "s3cret"
+  not_contains "$name: the user name is not printed" "$OUT" "kim"
+  contains "$name: curl gets the whole endpoint, after --" "$(cat "$CURL_LOG")" "[--][http://kim:s3cret@127.0.0.1:$PORT/s3cret/json/version?token=s3cret]"
+  ep "ws://127.0.0.1:$PORT/devtools/browser/s3cret"; : > "$CURL_LOG"
+  OUT="$(pf PATH="$P")"
+  contains "$name: a ws endpoint is asked over http, at the root" "$(cat "$CURL_LOG")" "[--][http://127.0.0.1:$PORT/json/version]"
+  not_contains "$name: a ws endpoint's browser id is not printed" "$OUT" "s3cret"
+  for bad in "-o$WORK/written" "--proxy=s3cret" "http://u:s3cret" "file:///s3cret"; do
+    ep "$bad"; : > "$CURL_LOG"; OUT="$(pf PATH="$P")"; RC=$?
+    check "$name: $bad aborts" "$RC" "1"
+    contains "$name: $bad: says what is wanted" "$OUT" "cdpEndpoint must be"
+    check "$name: $bad never reaches curl or the output" "$(cat "$CURL_LOG" - <<<"$OUT" | grep -cE 's3cret|written')" "0"
+  done
+done
+
+cfg "{$BASE}"
 mkdir -p "$WORK/alone/.agents/skills/driving-browser-qa/scripts"; cp "$PF" "$WORK/alone/.agents/skills/driving-browser-qa/scripts/"
 OUT="$(PF_AT="$WORK/alone/.agents/skills/driving-browser-qa/scripts/preflight.sh" pf)"; RC=$?
 check "skills copied without the engine's scripts/: exits 0" "$RC" "0"

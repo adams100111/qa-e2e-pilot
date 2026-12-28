@@ -97,6 +97,18 @@ for p in windows wsl linux mac other; do
 done
 cfg '{"drivers":[{"id":"m","server":"c","preset":"managed","cdpEndpoint":"http://x:5"}]}'
 check "cdpEndpoint: explicit endpoint on a managed preset" "$(r 'd.cdpEndpoint')" "http://x:5"
+for ok in 'https://h' 'ws://127.0.0.1:9222/devtools/browser/ab-1' 'wss://u:p%40ss@h.example:443/x?token=a@b' 'http://[::1]:9222'; do
+  cfg "{\"drivers\":[{\"id\":\"m\",\"server\":\"c\",\"cdpEndpoint\":\"$ok\"}]}"
+  check "cdpEndpoint: $ok is accepted" "$(r 'd.cdpEndpoint')" "$ok"
+done
+for bad in '-ohttp' '--proxy=http://s3cret' 'localhost:9222' 'file:///etc/s3cret' 'http://' 'http://u:s3cret' 'http://u:s3/cret@h' 'http://h/a b' ' http://h'; do
+  cfg "{\"drivers\":[$BOOT,{\"id\":\"m\",\"server\":\"c\",\"cdpEndpoint\":\"$bad\"}]}"
+  OUT="$(r 'd.cdpEndpoint' 2>&1)"
+  contains "cdpEndpoint: $bad is refused" "$OUT" "drivers[1].cdpEndpoint must be"
+  check "cdpEndpoint: $bad is not repeated" "$(printf '%s' "$OUT" | grep -c 's3')" "0"
+done
+cfg '{"drivers":[{"id":"m","server":"c","cdpEndpoint":9222}]}'
+contains "cdpEndpoint: a number is refused" "$(r 'd.cdpEndpoint' 2>&1)" "drivers[0].cdpEndpoint must be"
 cfg '{"drivers":[{"id":"m","server":"c"}]}'
 check "cdpEndpoint: an entry without preset is managed" "$(r 'd.cdpEndpoint')" "null"
 cfg '{"drivers":[{"id":"m","server":"c","preset":"windows+wsl"}]}'
