@@ -21,11 +21,11 @@ Run `scripts/preflight.sh` before the first criterion. It reads `.qa/config.json
 
 1. Checks app liveness at `baseUrl` (aborts if unreachable or non-2xx/3xx).
 2. Verifies `auth.storageState` file exists and warns if older than 30 minutes.
-3. Resolves the browser driver (`browser.driver`) and prints which one this run uses, then enumerates every driver in the pool; resolves its platform-preset CDP endpoint and pings it; warns on unreachable (does not abort — the criterion that needs it will be blocked).
+3. Resolves the browser driver (`browser.driver`), installs what is missing, prints which one this run uses, and **aborts** if it cannot be used. Then pings each `drivers[]` entry at its platform-preset CDP endpoint; an unreachable one only warns (the criterion that needs it will be blocked).
 4. Detects a cross-origin `apiOrigin` and notes that CORS+credentials will be needed for probing.
 5. Captures the running build/deploy ID (Vercel `x-vercel-deployment-id` header, Next.js `buildId`, or ETag) and compares to the previous run — warns if unchanged so you know whether a fix is actually live.
 
-**Abort conditions:** app down, `baseUrl` missing, `auth.storageState` path configured but file absent.  
+**Abort conditions:** app down, the browser driver not usable, `baseUrl` missing, `auth.storageState` path configured but file absent.  
 **Never print secrets.** Sessions persist via `storageState`, not credentials in logs.
 
 ## Driver Selection
@@ -72,7 +72,7 @@ the observe-round, and the UX detectors all depend on it and are never flagged.
 
 **On agent-browser** the independent action log is on when `humanInteraction.saveSession`
 is `true` (the default). Run `browser.sh session-log` before the act, note its `count` as `N`, and after the
-act pass its `path` as `--session-log` and `N` as `--session-from` (step 3 below). No copy is needed.
+act (the log is written as part of each act) pass its `path` as `--session-log` and `N` as `--session-from` (step 3 below). No copy is needed.
 
 **On Playwright it is opt-in — only when the MCP is run with `--save-session`.** The default managed
 instance does NOT set it; if the driver's Playwright MCP is configured with `--save-session`
@@ -137,7 +137,7 @@ one-off ad hoc read:
 
 ## Session Lifecycle
 
-1. Load `auth.storageState` into the session before the first navigation (agent-browser: `browser.sh open-session --state <file>`).
+1. Load `auth.storageState` into the session before the first navigation (agent-browser: `browser.sh open-session --state <file>`; refused when the session attaches to a person's own browser, which keeps its own sign-in).
 2. Run all steps for one criterion inside a single isolated session.
 3. Persist the final `storageState` back to disk after the last criterion that modifies auth (agent-browser: `browser.sh save-state --out <file>`).
 4. On Playwright close the context (`browser_close`) after the criterion resolves. On agent-browser keep the run's one session and end the run with `browser.sh close-run`.

@@ -205,6 +205,7 @@ contains "the gap is recorded" "$(cat "$WORK"/p/.qa/runs/r1/browser-session-main
 # --- independent step log ----------------------------------------------------
 fresh; b browser_navigate '{"url":"http://app.test/1"}' >/dev/null; b browser_click '{"target":"#a"}' >/dev/null
 b browser_evaluate '{"function":"() => document.title"}' >/dev/null
+check "an act is in the log file as soon as it is done" "$(jq '[.steps[]|select((.command|startswith("click")) and .ours)]|length' "$WORK/p/.qa/runs/r1/browser-steps-main.json")" "1"
 OUT="$(b session-log)"; LOG="$WORK/p/$(jq -r .path <<< "$OUT")"
 P="$(node "$ROOT/skills/driving-browser-qa/scripts/parse-session-log.js" "$LOG")"
 check "count matches the parsed log" "$(jq -r .count <<< "$OUT")" "$(jq length <<< "$P")"

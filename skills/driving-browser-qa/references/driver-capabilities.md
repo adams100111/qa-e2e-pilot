@@ -23,7 +23,7 @@ bash "$B" browser_snapshot '{"target":"[role=dialog]"}'
 bash "$B" browser_click '{"target":"#save"}'
 ```
 
-Capability and argument names are the same as the Playwright MCP tools. A single quote inside the JSON ends the shell argument: write `\"` in code and selectors. For text with an apostrophe send the JSON on stdin: `bash "$B" browser_type - <<'EOF'`. The command runs the live gates (`block-hook.sh`) and records each act (`capture-hook.sh`) itself, on every harness.
+Capability and argument names are the same as the Playwright MCP tools; `browser_file_upload` also needs `target`, the file input. A single quote inside the JSON ends the shell argument: write `\"` in code and selectors. For text with an apostrophe send the JSON on stdin: `bash "$B" browser_type - <<'EOF'`. The command runs the live gates (`block-hook.sh`) and records each act (`capture-hook.sh`) itself, on every harness.
 
 **Rules**
 
@@ -32,6 +32,8 @@ Capability and argument names are the same as the Playwright MCP tools. A single
 - **Never call `agent-browser` directly during a run.** Its acts would be missing from the record. The block-hook refuses it where the harness has hooks; the rule holds everywhere.
 - **Never `close --all`.** Other people's sessions run on the same machine. End the run with `browser.sh close-run`, which closes only this run's sessions.
 - **One session per run**, called `main`. `--lane <name>` on a call uses another session. Lanes are only for the ship profile's independent read-only rows and for race rows (see `fanning-out-criteria`). Exit 3 means no session slot is free: run those rows one at a time in the main session.
+- **One command at a time per lane.** A second one waits for the first, up to 3 minutes, then exits 1.
+- **Arguments over 100 KB are refused**: they could not be checked and recorded whole.
 - **Dialogs.** An open `alert`, `confirm`, `prompt` or `beforeunload` blocks every other call until `browser_handle_dialog`.
 - **First use can take minutes** (it may install the browser). Give the shell call a long timeout.
 
@@ -45,6 +47,8 @@ Capability and argument names are the same as the Playwright MCP tools. A single
 | Save a sign-in | `browser.sh save-state --out <file>` |
 | Let the person see the window (attended sign-in) | `browser.sh open-session --headed` |
 | Use the person's own open browser | `browser.sh open-session --attach`; it must be a CDP entry in `drivers[]` |
+
+An attached browser keeps its own sign-in, so `--state` is refused there. When the first `drivers[]` entry is a CDP one, every session attaches, also without `--attach`: runs as a saved persona need the managed entry first.
 
 `open-session` ends the lane's earlier session, so call `browser_network_requests` first and journal what it shows. The window size and color scheme belong to a session: set them again after its first navigate.
 
@@ -61,16 +65,16 @@ Capability and argument names are the same as the Playwright MCP tools. A single
 
 A payload that changes the page is refused, as on Playwright. The sanctioned write probe is admitted in the `backend-probe.js` form above, under its usual conditions (see `probing-apis-through-browser` Step 4). `filename` with `then` is for `browser.sh` only: on Playwright pass the script text and the call together in `function`.
 
-**Secrets.** Name an environment variable instead of the value: `{"target":"#password","textEnv":"QA_PASSWORD"}`, or `valueEnv` in a `browser_fill_form` field. Load the variable from the project's secret file or the harness environment; never write the value in the command. Password-like fields are also found by asking the page, and their values are masked in the record and the output.
+**Secrets.** Name an environment variable instead of the value: `{"target":"#password","textEnv":"QA_PASSWORD"}`, or `valueEnv` in a `browser_fill_form` field. Load the variable from the project's secret file or the harness environment; never write the value in the command. Password-like fields are also found by asking the page, and their values are masked in the record and the output. So are values of password-, token- and key-like names in addresses, request and response bodies and `browser.sh` shell commands; ordinary fields stay readable.
 
-**Independent action log (Check 0).** It follows `humanInteraction.saveSession` (default `true`) on both drivers. On agent-browser, `browser.sh session-log` prints `{"path","count"}`. Note `count` before a criterion's act and pass it as `--session-from`; pass `path` as `--session-log`. Limit: with the log on, a command waits 30 seconds while a page dialog is open. The wait is fixed inside agent-browser 0.45.1. `saveSession: false` makes dialogs instant and Check 0 unavailable.
+**Independent action log (Check 0).** It follows `humanInteraction.saveSession` (default `true`) on both drivers. On agent-browser, `browser.sh session-log` prints `{"path","count"}`. Note `count` before a criterion's act and pass it as `--session-from`; pass `path` as `--session-log`. Every act adds itself to the log. A lost session leaves a gap in the log, and a criterion that spans the gap does not pass Check 0. Limit: with the log on, a command waits 30 seconds while a page dialog is open. The wait is fixed inside agent-browser 0.45.1. `saveSession: false` makes dialogs instant and Check 0 unavailable.
 
 **Exit codes**
 
 | Code | Meaning | Do |
 |---|---|---|
 | 0 | done | go on |
-| 1 | the act failed | read the message. "Session was lost": the act was **not** done and the page is open again, so repeat the criterion's steps |
+| 1 | not confirmed | read the message before repeating anything. "Session was lost": the act was **not** done and the page is open again; set the window size and color scheme again, take a **new** `session-log` count as `N`, and repeat the criterion's steps. Timed out, or done but not recorded: the act may have happened, so read the page first |
 | 2 | refused by a rule or gate | do what the message says; never work around it |
 | 3 | no free session slot | run the row in the main session |
 | 4 | driver unavailable | relay the message; the criterion is `blocked` |

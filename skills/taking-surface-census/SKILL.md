@@ -102,7 +102,9 @@ Crawl personas **one at a time** (sequential, ADR-0003). For each persona:
 
 1. Load the persona's session the way `driving-browser-qa` does (its `auth` convention:
    storageState or seeded-credential login). On agent-browser that is
-   `browser.sh open-session --state <file>` before the first navigate. Never print a credential.
+   `browser.sh open-session --state <file>` before the first navigate; it is refused when
+   the first `drivers[]` entry attaches to a person's own browser, so put the managed entry first.
+   Never print a credential.
 2. The **landing page** is wherever the app lands this role after login (or `baseUrl` when the
    session is pre-loaded). Record it as the first queue entry, depth 0.
 3. If no session can be established, write the persona's file with `visits: []` and

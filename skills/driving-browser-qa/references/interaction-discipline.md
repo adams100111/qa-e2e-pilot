@@ -154,7 +154,7 @@ missing/disabled/broken affordance: screenshot + the enumerated affordances from
 - **Locator fallback order (accuracy).** Resolve elements in this priority, matching
   Playwright's own guidance: **`data-testid` → ARIA role → user-facing label/text →
   CSS (last resort)**. Reduces "matched the wrong element" false results.
-- **`browser_route` is governed, not banned.** Network interception may stub only
+- **`browser_route` is governed, not banned, on Playwright** (`browser.sh` always refuses it). Network interception may stub only
   **non-under-test third-party/CDN dependencies** to reduce flakiness. **Stubbing/mocking
   the backend-under-test is a forbidden workaround** — it manufactures a pass and
   violates oracle-independence. A `browser_route` that intercepts the tested backend is

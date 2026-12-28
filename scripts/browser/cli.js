@@ -198,6 +198,14 @@ function recover(s, run) {
     + (s.stepLog ? ' with a new session-log count as its --session-from.' : '.'));
 }
 
+// Keep the step log file up to date after every act: evidence is taken from that file, and an act
+// missing from it reads as an act nobody saw. An open dialog blocks the read, so then the next command
+// does it; so does a failed read, and session-log reports one that keeps failing.
+function current(s) {
+  if (!s.stepLog || !s.rec.open || s.rec.dialog) return;
+  try { s.harvest(); } catch (e) { /* the next command reads the same steps again */ }
+}
+
 // Close a session after keeping what only it knows.
 function leave(s, run) {
   if (s.rec.open && s.alive()) { try { recordLate(s, run); } finally { s.close(); } return true; }
@@ -295,7 +303,7 @@ async function main() {
     if (o.verb === 'browser_navigate') locked(run, () => gate(o.verb, args)); else gate(o.verb, args);
     if (o.verb === 'browser_navigate') {
       const n = navigate(s, args, run);
-      process.stdout.write(n.text + '\n' + (n.note ? '\n[qa] ' + n.note + '\n' : '')); return;
+      current(s); process.stdout.write(n.text + '\n' + (n.note ? '\n[qa] ' + n.note + '\n' : '')); return;
     }
     const left = o.verb === 'browser_close' ? recordLate(s, run) : '';
     let text, driver = 'agent-browser';
@@ -317,6 +325,7 @@ async function main() {
     } else text = caps[o.verb](s, args);
     const note = locked(run, () => record(run, driver, o.verb, args, text));
     if (left) text = left + '\n' + text;
+    current(s);
     process.stdout.write(text + '\n' + (note ? '\n[qa] ' + note + '\n' : ''));
   } catch (e) {
     if (e && e.done) locked(run, () => record(run, 'agent-browser', o.verb, e.done, 'Partly done: ' + e.message));

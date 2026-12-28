@@ -1495,6 +1495,12 @@ check "CP7: exactly one capture_probed" "$(cp_count "$CP7_DIR" cp7)" "1"
 check "CP7: mere presence of a .playwright-mcp/*.md is NOT driver-log" \
   "$(cp_field "$CP7_DIR" cp7 channel)" "none"
 
+# --- CP7b: the current Playwright server writes session-<time>/session.md
+CP7B_DIR="$WORK/cp-pwmcp-nested"; mkdir -p "$CP7B_DIR/.playwright-mcp/session-17"
+write_real_session_log "$CP7B_DIR/.playwright-mcp/session-17/session.md"
+( cd "$CP7B_DIR" || exit 1; unset QA_SESSION_LOG QA_NETWORK_LOG; bash "$SCRIPT" cp7b C1 pass >/dev/null 2>&1 )
+check "CP7b: a session log in its own folder is a driver log" "$(cp_field "$CP7B_DIR" cp7b channel)" "driver-log"
+
 # --- CP8: toolstream WINS over a resolvable driver log (a live-hook
 # toolstream is the channel session-preflight.sh itself refuses to overwrite)
 CP8_DIR="$WORK/cp-both"; mkdir -p "$CP8_DIR/.qa/runs/cp8" "$CP8_DIR/.playwright-mcp"

@@ -41,7 +41,8 @@ others. During a run on Claude Code the block-hook also refuses a raw `agent-bro
 
 **E. Sessions belong to the run.** One session per run, plus named lanes for independent read-only
 rows and race rows. `close-run` closes only the sessions the run opened. When a session is lost, the
-command opens the page again, says the act was not done and exits 1.
+command opens the page again, says the act was not done and exits 1. It also marks a gap in the step log, so no criterion that spans
+it passes Check 0.
 
 **F. The runtime scripts ship with every install.** `scripts/copy-runtime.sh` puts them beside the
 skills for Codex, Pi, opencode and `install.sh --copy`. Before, only the skills were copied.

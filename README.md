@@ -372,7 +372,7 @@ policy + version      snapshot (stamped +    checklist.json (the         gate (r
                       drift advisory)        enforcement contract)                                ingests the checklist)
 ```
 
-It's a **second, separately-installable plugin** that declares a dependency on `qa-e2e-pilot` (pinned `~0.12.0` since qa-kit 0.3.0), reuses
+It's a **second, separately-installable plugin** that declares a dependency on `qa-e2e-pilot` (pinned `~0.13.0` since qa-kit 0.8.0), reuses
 the engine's skills by qualified slug, and bundles only its own new scripts — **the engine stays
 byte-for-byte unchanged** (installable standalone as before). One enforcement seam ships:
 `qa-kit/scripts/verify-plan.sh` flags an act on a criterion that isn't in the frozen plan, running
@@ -407,7 +407,7 @@ Credit and thanks to the authors of each. None of these are plugin-to-plugin dep
 
 **Dependency-free by design:** `qa-e2e-pilot` ships with **no npm dependencies** — the visual-UX detection is implemented as dependency-free browser-context JavaScript (no axe-core, no vendored a11y engine). The prerequisites are things already expected in a Claude Code environment: **Node** (22 or newer for agent-browser), **`jq` or `python3`**, **`bash`** and **`curl`**. The browser driver is installed on first use.
 
-**The browser driver.** By default the agent uses **agent-browser** through `scripts/browser.sh`. Pre-flight finds it, or installs a pinned copy in the kit's own folder. With `browser.driver: "playwright"` it uses the official **`playwright`** Claude Code plugin's MCP server instead (tool prefix `mcp__plugin_playwright_playwright__*`), or any `playwright` MCP server you configure. This plugin does **not** bundle a Playwright server (a plugin-bundled MCP server's tools don't resolve for a bundled agent — a Claude Code limitation; see ADR-0015). **The independent action log (Check 0)** follows `humanInteraction.saveSession` (default `true`): agent-browser writes it itself; the Playwright MCP must be run with `--save-session`. Without a log the gate runs the act-lint + state-fingerprint checks and flags that independent verification was unavailable.
+**The browser driver.** By default the agent uses **agent-browser** through `scripts/browser.sh`. Pre-flight finds it, or installs a pinned copy in the kit's own folder. With `browser.driver: "playwright"` it uses the official **`playwright`** Claude Code plugin's MCP server instead (tool prefix `mcp__plugin_playwright_playwright__*`), which is the one whose calls are gated and recorded on Claude Code. A `playwright` MCP server of your own is detected too, but its tools must be added to the agent's `tools:` list, and its calls are neither gated nor recorded. This plugin does **not** bundle a Playwright server (a plugin-bundled MCP server's tools don't resolve for a bundled agent — a Claude Code limitation; see ADR-0015). **The independent action log (Check 0)** follows `humanInteraction.saveSession` (default `true`): agent-browser writes it itself; the Playwright MCP must be run with `--save-session`. Without a log the gate runs the act-lint + state-fingerprint checks and flags that independent verification was unavailable.
 
 A [`SessionStart` preflight](./scripts/check-prereqs.sh) checks Node / `jq`-or-`python3` / `bash` / `curl` each session and blocks with a fix message if any are missing.
 

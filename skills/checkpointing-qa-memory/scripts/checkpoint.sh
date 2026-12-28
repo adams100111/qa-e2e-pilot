@@ -365,7 +365,7 @@ resolve_session_log_mirror() {
     fi
     return 0
   fi
-  for candidate in .playwright-mcp/*.md; do
+  for candidate in .playwright-mcp/session-*/session.md .playwright-mcp/*.md; do
     if [[ -f "$candidate" && -s "$candidate" ]]; then
       echo "$candidate"
       return 0
