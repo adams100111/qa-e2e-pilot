@@ -116,6 +116,8 @@ check "QA_RUN_ID without an effective config -> config.json, never another run's
 printf '%s' '{"browser":{"driver":"both"}}' > "$WORK/other.json"
 check "an explicit QA_CONFIG beats a leftover latest" "$(r 'd.driver' QA_CONFIG="$WORK/other.json")" "both"
 check "QA_RUN_ID beats QA_CONFIG" "$(r 'd.driver' QA_CONFIG="$WORK/other.json" QA_RUN_ID=run-1)" "agent-browser"
+contains "a QA_CONFIG that does not exist is an error" "$(r 'd.driver' QA_CONFIG="$WORK/gone.json")" "THROWS: QA_CONFIG"
+check "but not when QA_RUN_ID already decided" "$(r 'd.driver' QA_CONFIG="$WORK/gone.json" QA_RUN_ID=run-1)" "agent-browser"
 mkdir -p "$WORK/evil"; printf '%s' '{"browser":{"driver":"both"}}' > "$WORK/evil/effective-config.json"
 for bad in "../../../evil" "a/b" 'a\b' "-x" ".." "a..b" "."; do
   contains "unsafe QA_RUN_ID rejected: $bad" "$(r 'd.driver' QA_RUN_ID="$bad")" "THROWS: unsafe run id"

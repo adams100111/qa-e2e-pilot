@@ -80,7 +80,12 @@ function readConfig(projectDir, env) {
     const config = effective(runId);
     if (config) return config;
   }
-  if (env.QA_CONFIG) return readJson(path.resolve(projectDir, env.QA_CONFIG));
+  if (env.QA_CONFIG) {
+    const file = path.resolve(projectDir, env.QA_CONFIG);
+    const config = readJson(file);
+    if (!config) throw new Error(`QA_CONFIG names a file that does not exist: ${file}`);
+    return config;
+  }
   if (!runId) {
     const latest = latestRunId(projectDir);
     const config = latest ? effective(latest) : null;
