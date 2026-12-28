@@ -12,9 +12,9 @@
  *
  * Each secret has its own mask, made with the key, as long as the text it replaces. So a record can be
  * cleaned in place without losing a line that is appended at that moment, equal values stay equal and
- * different ones different: a read-back still matches the captured call it came from, and a value that
+ * different ones different (from 4 characters on): a read-back still matches the captured call it came from, and a value that
  * was never captured still matches nothing. Identifiers (persona, criterion, verdict, times ...) are
- * never masked, and the sign-in names that .qa/config.json expects are not secrets.
+ * never masked, nor is the sign-in name of identity.json when .qa/config.json expects it.
  *
  * Two levels:
  *   secret  a password-like field, textEnv/valueEnv or textFile/valueFile: masked everywhere
@@ -70,7 +70,7 @@ function open(runDir) {
   if (!/[\\/]qa-e2e-pilot[\\/]secrets[\\/][0-9a-f]{32}$/.test(file)) throw lost(runDir);
   let lines; try { lines = fs.readFileSync(file, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)); } catch (e) { throw lost(runDir); }
   if (!lines.length || !lines[0].key) throw lost(runDir);
-  return { file, key: Buffer.from(lines[0].key, 'base64'), base: lines[0].base, items: lines.slice(1) };
+  return { run: runDir, file, key: Buffer.from(lines[0].key, 'base64'), base: lines[0].base, items: lines.slice(1) };
 }
 function create(runDir) {
   fs.mkdirSync(dir(), { recursive: true, mode: 0o700 });
@@ -86,23 +86,41 @@ function create(runDir) {
     if (e.code === 'EEXIST') fs.unlinkSync(file); else fs.copyFileSync(tmp, path.join(runDir, MARKER), fs.constants.COPYFILE_EXCL); // no hard links here
   } finally { fs.unlinkSync(tmp); }
 }
-// The sign-in names the project expects stand in its config; qa-verify compares the recorded one to them.
-function expectedNames(runDir) {
-  try {
-    const c = JSON.parse(fs.readFileSync(process.env.QA_CONFIG || path.join(runDir, '..', '..', 'config.json'), 'utf8'));
-    return new Set((c.personas || []).flatMap((p) => [p.expectedSubject].concat(p.expectedSubjects || [])).filter((x) => typeof x === 'string'));
-  } catch (e) { return new Set(); }
+// The sign-in names the project expects stand in its config. qa-verify compares the recorded identity
+// with them, by the rule of its subject_matches_expected, so that one field keeps such a name.
+function isExpectedName(runDir, name) {
+  let c; try { c = JSON.parse(fs.readFileSync(path.join(runDir, '..', '..', 'config.json'), 'utf8')); } catch (e) { return false; }
+  const n = name.toLowerCase();
+  return n !== '' && (Array.isArray(c.personas) ? c.personas : []).flatMap((p) => [p && p.expectedSubject].concat((p && p.expectedSubjects) || [])).some((x) => {
+    if (typeof x !== 'string' || !x) return false;
+    const e = x.toLowerCase();
+    if (/[*?]/.test(e)) return new RegExp('^' + e.replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '[^]*').replace(/\?/g, '[^]') + '$').test(n);
+    return n.includes(e) || e.includes(n);
+  });
+}
+// The mask of one value. A value that is a number gets digits, so that it fits where JSON has a number.
+// Two values of a run never share one, as far as their length leaves room.
+function maskOf(st, v, taken) {
+  const bytes = Buffer.byteLength(v), number = /^-?\d+(\.\d+)?$/.test(v); let mask = '';
+  for (let turn = 0; turn < 500; turn++) {
+    const h = crypto.createHmac('sha256', st.key).update('mask:' + turn + ':' + v, 'utf8').digest();
+    mask = number ? '9' + [...h].map((b) => b % 10).join('') : '*' + [...h].map((b) => SIGNS[b & 7]).join('');
+    mask = mask.slice(0, bytes).padEnd(bytes, number ? '9' : '*');
+    if (mask !== v && !taken.has(mask)) break;
+  }
+  taken.add(mask); return mask;
 }
 function learn(runDir, values, level) {
-  const names = expectedNames(runDir), wanted = [...new Set(values.map(String))].filter((v) => v && v !== '<redacted>' && !names.has(v));
+  const wanted = [...new Set(values.map(String))].filter((v) => v && v !== '<redacted>');
   if (!wanted.length || !fs.existsSync(runDir)) return;
   if (!open(runDir)) create(runDir);
   const st = open(runDir), known = new Set(st.items.map((i) => i.level + i.mac)), add = [];
+  const taken = new Set(st.items.map((i) => i.mask));
   for (const v of wanted) {
-    const h = crypto.createHmac('sha256', st.key).update('mask:' + v, 'utf8').digest();
-    const tag = '*' + [...h.subarray(0, 15)].map((b) => SIGNS[b & 7]).join(''), num = '99' + [...h.subarray(15, 29)].map((b) => b % 10).join('');
+    const same = mac(st.key, v), had = st.items.find((i) => i.mac === same && i.n === v.length);
+    const mask = had ? had.mask : maskOf(st, v, taken);
     for (const s of spellings(v)) {
-      const it = { level, n: v.length, raw: Buffer.byteLength(v), len: s.length, roll: roll(s.slice(0, HEAD), st.base), mac: mac(st.key, s), tag, num };
+      const it = { level, n: v.length, len: s.length, roll: roll(s.slice(0, HEAD), st.base), mac: mac(st.key, s), mask };
       if (!known.has(it.level + it.mac)) { known.add(it.level + it.mac); add.push(JSON.stringify(it)); }
     }
   }
@@ -146,12 +164,12 @@ function scrubText(st, s, where, json) {
   for (let k = 0; k < hits.length;) {
     const [from, first, it] = hits[k]; let to = first;
     for (k++; k < hits.length && hits[k][0] < to; k++) to = Math.max(to, hits[k][1]);
-    out += s.slice(at, from) + fit(it.tag.slice(0, it.raw), Buffer.byteLength(s.slice(from, to)), '*'); at = to;
+    out += s.slice(at, from) + fit(it.mask, Buffer.byteLength(s.slice(from, to)), '*'); at = to;
   }
   return out + s.slice(at);
 }
 function scrubNumber(st, s, where) {
-  const hits = find(st, s, where); return hits.length ? fit(hits[0][2].num, s.length, '9') : s;
+  const hits = find(st, s, where); return hits.length ? fit(hits[0][2].mask, s.length, '9') : s;
 }
 
 // The strings and numbers of a JSON source text: [from, to, path, isNumber].
@@ -174,13 +192,14 @@ function pieces(s) {
 // Fields of a record that hold no page content, only what the kit itself calls things.
 const OWN = new Set(['seq', 't', 'ts', 'event', 'childId', 'childSeq', 'runId', 'run_id', 'criterionId', 'criterion_id', 'criterion', 'scenarioId', 'scenario_id', 'personaId', 'persona_id', 'persona', 'journey_id', 'phase', 'verdict', 'confidence',
   'layer', 'suspectedLayer', 'suspected_layer', 'severity', 'kinds', 'kind', 'evidenceRefs', 'evidence_refs', 'detailRef', 'bugRef', 'bug_ref', 'bugId', 'bug_id', 'logged_at', 'criteria_order', 'order', 'tool', 'class', 'mutating', 'boundAt', 'recordedAt', 'capturedAt', 'updated_at',
-  'started_at', 'sourceRef', 'provenance', 'resultDigest', 'sha256', 'file', 'sessionLog', 'multiplicity', 'channel', 'originClass', 'statusClass', 'method', 'truncated', 'harness', 'format', 'schema']);
-const WRAP = new Set(['#', 'criteria', 'entries', 'bugs', 'records', 'verdicts', 'steps', 'findings', 'cursor']);
+  'started_at', 'sourceRef', 'provenance', 'resultDigest', 'sha256', 'file', 'sessionLog', 'channel', 'dataPolicy', 'screenshot', 'surfaceId', 'detector', 'selector', 'axis', 'observedIn', 'variant', 'originClass', 'statusClass', 'method', 'truncated', 'harness', 'format', 'schema']);
+const WRAP = new Set(['#', 'criteria', 'entries', 'bugs', 'records', 'verdicts', 'steps', 'findings', 'cursor', 'outsidePlan']);
 function scrubJson(st, s, whereOf) {
   let out = '', at = 0;
   for (const [from, to, where, number] of pieces(s)) {
-    const w = whereOf(where); if (!w || from === to) continue;
-    const old = s.slice(from, to), now = number ? scrubNumber(st, old, w) : scrubText(st, old, w, true);
+    if (from === to) continue;
+    const old = s.slice(from, to), w = whereOf(where, old); if (!w) continue;
+    const now = number ? scrubNumber(st, old, w) : scrubText(st, old, w, true);
     if (now !== old) { out += s.slice(at, from) + now; at = to; }
   }
   if (!at) return s;
@@ -188,20 +207,22 @@ function scrubJson(st, s, whereOf) {
   return out;
 }
 const isJson = (s) => { try { const v = JSON.parse(s); return v !== null && typeof v === 'object'; } catch (e) { return false; } };
+// The name of a file the kit has to find again.
+const isFile = (p) => p[p.length - 1] === 'filename' && (p.length === 1 || (p.length === 2 && p[0] === 'args'));
 function scrubAs(st, text, kind) {
   if (!isJson(text)) return kind === 'record' || kind === 'toolstream' ? text : scrubText(st, text, kind);
   if (kind === 'toolstream') {
     const shell = JSON.parse(text).tool === 'Bash';
-    return scrubJson(st, text, (p) => (OWN.has(p[0]) ? null : shell ? (p[0] === 'args' ? 'command' : 'output') : 'other'));
+    return scrubJson(st, text, (p) => (OWN.has(p[0]) || isFile(p) ? null : shell ? (p[0] === 'args' ? 'command' : 'output') : 'other'));
   }
-  if (kind === 'record') return scrubJson(st, text, (p) => { let i = 0; while (WRAP.has(p[i])) i++; return OWN.has(p[i]) ? null : 'other'; });
-  return scrubJson(st, text, () => kind);
+  if (kind === 'record') return scrubJson(st, text, (p, v) => { let i = 0; while (WRAP.has(p[i])) i++; return OWN.has(p[i]) || (p[i] === 'capturedSubject' && isExpectedName(st.run, v)) ? null : 'other'; });
+  return scrubJson(st, text, (p) => (kind === 'other' && isFile(p) ? null : kind));
 }
 function scrub(runDir, text, kind) { const st = open(runDir); return st ? scrubAs(st, text, kind) : text; }
 
 // record-evidence.sh's options. Only those that carry content of the page are checked.
-const CONTENT = new Set(['--read-back', '--observed', '--oracle', '--shape', '--steps', '--fingerprint-before', '--fingerprint-after', '--fingerprint-target', '--session-calls', '--subject', '--action', '--match', '--label']);
-function scrubArgs(runDir, args) { return args.map((a, i) => (CONTENT.has(args[i - 1]) ? scrub(runDir, a, 'other') : a)); }
+const CONTENT = new Set(['--read-back', '--observed', '--oracle', '--shape', '--steps', '--fingerprint-before', '--fingerprint-after', '--fingerprint-target', '--session-calls', '--subject', '--action', '--match', '--status', '--multiplicity']);
+function scrubArgs(runDir, args) { return args.map((a, i) => (CONTENT.has(args[i - 1]) && !(args[i - 1] === '--subject' && isExpectedName(runDir, a)) ? scrub(runDir, a, 'other') : a)); }
 
 // ── what the run has recorded so far ────────────────────────────────────────
 // Written in place, each value over the same bytes, so a line that is appended meanwhile is not lost.
@@ -218,8 +239,9 @@ function cleanFile(st, file, kind) {
     else for (let at = 0, nl; (nl = buf.indexOf(10, at)) >= 0; at = nl + 1) put(at, nl);
   } finally { if (fd !== null) fs.closeSync(fd); }
 }
-// The plan and the settings are inputs of the run, not a record of it; a session file is written by its owner.
-const INPUTS = /^(checklist|effective-config|run-config|coverage|journeys|browser-session-)/;
+// The plan and the settings are inputs of the run, not a record of it; a session file is written by its
+// owner; created-records.json holds the ids that the clean-up deletes, which must stay usable.
+const INPUTS = /^(created-records|checklist|effective-config|run-config|coverage|journeys|browser-session-)/;
 function settle(runDir) {
   const st = open(runDir); if (!st) return;
   const walk = (dir, top) => {

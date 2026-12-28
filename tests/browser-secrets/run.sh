@@ -45,6 +45,49 @@ learn other@shop.test; shell_call "echo x" "INV-2025-7781"; ev C3 bake --read-ba
 ev C4 action-trace --steps '[{"tool":"browser_click"}]' --fingerprint-before '{"m":"INV-2025-7781"}' --fingerprint-after '{"m":"other@shop.test"}' >/dev/null
 check "[$E] a change from one to the other is still a change" "$(jq -r '[.. | strings | select(test("^[*#~^=+!:]+$"))] | unique | length' "$R/evidence/C4/action-trace.json")" "2"
 
+# whole chain to qa-verify, without and with the value learned: the result must be the same
+cp_() { ( cd "$WORK/p" && bash "$JE/checkpoint.sh" r1 "$@" 2>&1 ); }
+verify() { ( cd "$WORK/p" && bash "$ROOT/scripts/qa-verify.sh" r1 2>&1 ); }
+overrides() { verify >/dev/null; jq -r '[.. | objects | select(has("overrides")) | .overrides[]?] | map(tostring) | join(" ")' "$R/verification.json" 2>/dev/null; }
+for when in never before after; do
+  fresh; row '[{"id":"C1","surface":"/x","kind":"happy-path","tags":[],"action":"Read the account","requiredKinds":["bake"],"assertedState":null,"mutates":false}]'; [[ $when != before ]] || learn 48291377
+  shell_call "get" '{"acct":48291377,"text":"no 48291377"}'; ev C1 bake --read-back '{"acct":48291377}' --multiplicity 1 >/dev/null
+  cp_ C1 pass --confidence high --kinds bake --evidence-refs evidence/C1/bake-read-back.json >/dev/null; check "[$E] number, learned $when: the pass is recorded" "$(jq -r '[.. | objects | select(.verdict?) | .verdict][0]' "$R/checkpoint.json")" "pass"
+  [[ $when != after ]] || learn 48291377
+  check "[$E] number, learned $when: still bound" "$(prov C1 bake)" "bound"; not_contains "[$E] number, learned $when: no forgery" "$(overrides)" "UNBOUND"
+done; not_contains "[$E] the number is gone" "$(all)" "48291377"
+# sign-in names by pattern and in another case
+for name in ali@glob.test sara@shop.test; do fresh '{"browser":{"driver":"both"},"personas":[{"id":"u","expectedSubjects":["*@glob.test","Sara@Shop.test"]}]}'
+  learn "$name"; ev C1 identity --persona u --method whoami --subject "$name" >/dev/null; learn again-1; contains "[$E] $name stays the identity" "$(jq -r .capturedSubject "$R/evidence/u/identity.json")" "$name"
+  ev C1 bake --persona u --read-back "{\"who\":\"$name\"}" --multiplicity 1 >/dev/null; not_contains "[$E] and is masked elsewhere" "$(cat "$R/evidence/u/C1/bake-read-back.json")" "$name"; done
+# a screenshot under a persona that is also a password
+fresh; learn admin; mkdir -p "$WORK/p/.qa/shots/admin"; printf '\211PNG\r\n\032\n0000' > "$WORK/p/.qa/shots/admin/a.png"
+( cd "$WORK/p" && jq -cn --arg d "$PWD" '{cwd:$d,tool_name:"mcp__plugin_playwright_playwright__browser_take_screenshot",tool_input:{filename:".qa/shots/admin/a.png"},tool_response:"saved"}' | bash "$ROOT/scripts/capture-hook.sh" >/dev/null 2>&1 )
+check "[$E] the picture is found under its real name" "$(last '.args.filename + " " + (.screenshot.sha256|length|tostring)')" ".qa/shots/admin/a.png 64"
+OUT="$(ev C1 screenshot --persona admin --phase after --label admin-view)"; check "[$E] and recorded with its label" "$?" 0
+printf 'changed' >> "$WORK/p/.qa/shots/admin/a.png"; OUT="$(ev C2 screenshot --persona admin --phase after --file .qa/shots/admin/a.png)"; check "[$E] a changed picture is refused" "$?" 1
+# the data policy sees what was typed, not its mask
+for when in never before after; do
+  fresh; row '[{"id":"C1","surface":"/x","kind":"happy-path","tags":[],"action":"Create a person","requiredKinds":["bake","human-action"],"assertedState":null,"humanAction":true}]'; echo '{"gates":{"dataPolicy":"enforce"},"dataPolicy":{"emailDomain":"shop.test"}}' > "$R/effective-config.json"
+  [[ $when != before ]] || learn 'Qa Person mona@evil.com'
+  ev C1 action-trace --steps '[{"tool":"browser_type","target":"#n","text":"Qa Person mona@evil.com"}]' --session-calls '[{"class":"human-path","mutating":true,"code":"type"}]' --fingerprint-before 0 --fingerprint-after 1 >/dev/null; ev C1 bake --read-back '{"id":7}' --multiplicity 1 >/dev/null; [[ $when != after ]] || learn 'Qa Person mona@evil.com'
+  OUT="$(cp_ C1 pass --confidence high --kinds bake,human-action --evidence-refs evidence/C1/bake-read-back.json)"; check "[$E] data policy, learned $when: refused" "$?" 1
+  contains "[$E] data policy, learned $when: says which rule" "$OUT" "email-domain="; contains "[$E] data policy, learned $when: and the other" "$OUT" "forbidden-marker="
+done
+jq -c 'del(.dataPolicy)' "$R/evidence/C1/action-trace.json" > "$WORK/t" && mv "$WORK/t" "$R/evidence/C1/action-trace.json"; OUT="$(cp_ C1 pass --confidence high --kinds bake,human-action --evidence-refs evidence/C1/bake-read-back.json)"; contains "[$E] a masked value that was never checked is not clean" "$OUT" "could not be checked"
+( cd "$WORK/p" && bash "$JE/journal.sh" append r1 '{"event":"criterion_verdict","criterionId":"C1","scenarioId":"C1","verdict":"pass","confidence":"high","kinds":["bake","human-action"],"evidenceRefs":["evidence/C1/bake-read-back.json"]}' && bash "$JE/fold.sh" r1 >/dev/null )
+contains "[$E] qa-verify says the same" "$(overrides)$(cat "$R/verification.json")" "data-policy-violation"
+# other lists of a run
+( cd "$WORK/p" && bash "$ROOT/skills/detecting-visual-ux/scripts/ux-sweep.sh" add .qa/runs/r1 '{"surfaceId":"s1","detector":"d","selector":"#a","message":"shows Qa Person mona@evil.com"}' >/dev/null; bash "$ROOT/scripts/data-policy.sh" record .qa/runs/r1 user mona-77 >/dev/null )
+not_contains "[$E] a sweep finding is masked" "$(cat "$R/ux-sweep.json")" "mona@evil.com"; contains "[$E] and kept" "$(cat "$R/ux-sweep.json")" '"surfaceId":"s1"'
+learn mona-77; contains "[$E] an id for the clean-up stays usable" "$(cat "$R/created-records.json")" "mona-77"
+# short values do not share a mask
+fresh; learn $(seq 1000 1149); for i in $(seq 1000 1149); do echo "{\"a\":$i}"; done > "$WORK/nums"; check "[$E] 150 short numbers, 150 masks" "$( ( cd "$WORK/p" && jq -Rs . "$WORK/nums" | node "$SEC" scrub .qa/runs/r1 other ) | jq -r . | sort -u | grep -c .)" "150"
+# Playwright: the act stays in the log when its value cannot be remembered
+fresh; rm -rf "$HOME/.local/share/qa-e2e-pilot/secrets"; : > "$HOME/.local/share/qa-e2e-pilot/secrets"
+( cd "$WORK/p" && jq -cn '{tool_name:"mcp__plugin_playwright_playwright__browser_type",tool_input:{element:"Password",target:"e4",text:"Pw-act-1"},tool_response:"ok"}' | bash "$ROOT/scripts/capture-hook.sh" >/dev/null 2>&1 ); contains "[$E] the act is recorded" "$(TS)" '"target":"e4"'; not_contains "[$E] without its value" "$(TS)" "Pw-act-1"
+rm -f "$HOME/.local/share/qa-e2e-pilot/secrets"
+
 # failures and races
 fresh; shell_call "echo Retry-Secret-1"; if [[ "$(id -u)" != 0 ]]; then chmod 400 "$R/toolstream.jsonl"; learn Retry-Secret-1 2>/dev/null; check "[$E] a log that cannot be cleaned is an error" "$?" 1; chmod 600 "$R/toolstream.jsonl"; fi
 learn Retry-Secret-1; not_contains "[$E] and the next try cleans it" "$(TS)" "Retry-Secret-1"

@@ -68,6 +68,13 @@ else
   finding="$arg"
 fi
 
+# A value that was typed as a secret in this run does not reach the list (scripts/browser/secrets.js).
+if [ -f "$run_dir/.browser-secrets" ]; then
+  lib="${BASH_SOURCE[0]%/*}"; [ "$lib" != "${BASH_SOURCE[0]}" ] || lib="."
+  finding="$(printf '%s' "$finding" | node "$lib/../../../scripts/browser/secrets.js" scrub "$run_dir" record)" && [ -n "$finding" ] \
+    || fail "the finding could not be checked for secrets typed in this run, so it was not added"
+fi
+
 lock="$run_dir/.ux-sweep.lock"
 tries=0
 # Not mkdir: that of uutils coreutils 0.10 (newer Ubuntu) can succeed for two callers at once. With

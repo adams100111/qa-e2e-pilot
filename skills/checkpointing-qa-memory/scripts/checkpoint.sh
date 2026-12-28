@@ -1363,6 +1363,44 @@ dp_check_text() {
   )
 }
 
+# trace_policy_rules <trace-file> <typed-text> — the dataPolicy rules that the typed values broke when the
+# trace was recorded, one per line. record-evidence.sh stores them, because a value that is a typed secret
+# is masked in the trace and cannot be checked any more. "unchecked" when a masked value has no such result.
+trace_policy_rules() {
+  local file="$1" text="$2" stored="" masked='\*[*#~^=+!:]{3,}'
+  if has_jq; then
+    stored="$(jq -r 'if (.dataPolicy | type) == "array" then "stored", (.dataPolicy[] | strings) else empty end' "$file" 2>/dev/null)"
+  else
+    stored="$(python3 -c '
+import json, sys
+v = json.load(open(sys.argv[1], encoding="utf-8")).get("dataPolicy")
+if isinstance(v, list): print("\n".join(["stored"] + [x for x in v if isinstance(x, str)]))
+' "$file" 2>/dev/null)"
+  fi
+  if [[ "$stored" == stored* ]]; then
+    stored="${stored#stored}"; printf '%s' "${stored#$'\n'}"
+  elif [[ "$text" =~ $masked ]]; then
+    echo unchecked
+  fi
+}
+
+# cmd_policy_rules <run-id> <trace-json-file> — for record-evidence.sh: prints a JSON list of the
+# dataPolicy rules that the typed values of a not yet masked trace break, or nothing when the run does
+# not enforce a policy. Values are never printed.
+cmd_policy_rules() {
+  local run_id="$1" trace="$2" dp_dir="${BASH_SOURCE[0]%/*}" text out rc
+  [[ "$(effective_config_get "$run_id" gates.dataPolicy)" == "enforce" ]] || return 0
+  [[ "$dp_dir" == "${BASH_SOURCE[0]}" ]] && dp_dir="."
+  [[ -f "${dp_dir}/../../../scripts/data-policy.sh" ]] || return 0
+  text="$(typed_values_text "$trace")"
+  [[ -n "$text" ]] || { echo '[]'; return 0; }
+  rc=0
+  out="$(DP_SH_PATH="${dp_dir}/../../../scripts/data-policy.sh" dp_check_text "$(run_dir "$run_id")/effective-config.json" "$text")" || rc=$?
+  [[ "$rc" -eq 0 || "$rc" -eq 1 ]] || { echo '["unchecked"]'; return 0; }
+  if has_jq; then jq -c '[.violations[]?.rule] | unique' <<< "$out"
+  else python3 -c 'import json,sys; print(json.dumps(sorted({v.get("rule") for v in json.loads(sys.argv[1]).get("violations", [])})))' "$out"; fi
+}
+
 # gate_data_policy <run-id> <crit-id> <persona> <row-json> — DATA POLICY GATE
 # (D4). Only when the effective config sets gates.dataPolicy == "enforce": on
 # a pass of a mutating row, the typed values in its action-trace.json must
@@ -1398,12 +1436,13 @@ gate_data_policy() {
   text="$(typed_values_text "$trace")"
   [[ -z "$text" ]] && return 0
 
-  local out rc
+  local out rc earlier
+  earlier="$(trace_policy_rules "$trace" "$text")"
   out="$(DP_SH_PATH="$dp_sh" dp_check_text "$(run_dir "$run_id")/effective-config.json" "$text")"
   rc=$?
-  [[ "$rc" -eq 0 ]] && return 0
-  if [[ "$rc" -ne 1 ]]; then
-    echo "DATA POLICY GATE: ${crit_id} typed data could not be checked against dataPolicy (data-policy.sh exit ${rc}; check effective-config.json)" >&2
+  [[ "$rc" -eq 0 && -z "$earlier" ]] && return 0
+  if [[ "$rc" -gt 1 || "$earlier" == *unchecked* ]]; then
+    echo "DATA POLICY GATE: ${crit_id} typed data could not be checked against dataPolicy (data-policy.sh exit ${rc}; check effective-config.json, and record the action trace again when a typed value in it is masked)" >&2
     return 1
   fi
 
@@ -1422,6 +1461,11 @@ for v in json.loads(sys.argv[1]).get("violations", []):
   facts="$(row_oracle_facts "$checklist_row")"
   kind=""
   [[ "$facts" == ok* ]] && IFS=$'\x1f' read -r tag kind source <<< "$facts"
+
+  local rule
+  while IFS= read -r rule; do # broken by a value that is masked now
+    [[ -z "$rule" || $'\n'"$pairs" == *$'\n'"${rule}="* ]] || pairs+="${pairs:+$'\n'}${rule}=(masked)"
+  done <<< "$earlier"
 
   local -a shown=()
   local line
@@ -1687,6 +1731,10 @@ main() {
     --list)
       [[ $# -lt 2 ]] && die "--list requires <run-id>"
       cmd_list "$2"
+      ;;
+    --policy-rules)
+      [[ $# -lt 3 ]] && die "--policy-rules requires <run-id> <trace-json-file>"
+      cmd_policy_rules "$2" "$3"
       ;;
     -*)
       die "Unknown flag: $1"

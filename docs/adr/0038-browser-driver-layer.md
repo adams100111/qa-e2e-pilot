@@ -87,8 +87,12 @@ The full table is in `skills/driving-browser-qa/references/driver-capabilities.m
   shell and tool calls are recorded without their content and the other writers refuse. Each secret has
   its own mask of the same length instead of one shared `<redacted>`: with a shared one, evidence for a
   value that was never captured would match any other masked value and pass the provenance check, and a
-  change from one secret to another would look like no change. Identifiers are never masked, and a sign-in
-  name that `personas[].expectedSubject` holds is not a secret, because qa-verify compares it. The
+  change from one secret to another would look like no change. Identifiers and file names are never masked,
+  nor is the `capturedSubject` of `identity.json` when `personas[].expectedSubject(s)` expects it, because
+  qa-verify compares the two. A value that is a number gets a mask of digits. Under
+  `gates.dataPolicy: enforce` the typed values are checked when the action trace is recorded and the
+  broken rules are stored in it as `dataPolicy`; both gates read them, and a masked value without that
+  result is refused. `created-records.json` keeps real ids, which the clean-up needs. The
   fingerprints live outside the project, readable by this user only: someone who has them could still
   guess a short secret such as a PIN. Limits: a value that a command holds in pieces is not recognised;
   values under 4 characters are masked in shell commands and their output only; the mask shows how long

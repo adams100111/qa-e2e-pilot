@@ -608,7 +608,7 @@ print("true" if v else "false")
   # --- values typed as secrets in this run (scripts/browser/secrets.js), whatever file or script they
   # came from, are taken out before anything else reads the call. When that cannot be checked, the call
   # is recorded without its content. ---
-  local run_dir="${QA_BASE}/${run_id}"
+  local run_dir="${QA_BASE}/${run_id}" shot_input="$tool_input" shot_response="$tool_response" # a screenshot is looked up under its real name
   if [[ -f "${run_dir}/.browser-secrets" ]]; then
     local in_as="other" out_as="other" clean_in="" clean_out="" withheld="withheld: it could not be checked for secrets typed in this run"
     [[ "$tool_name" == "Bash" ]] && in_as="command" out_as="output"
@@ -667,7 +667,8 @@ print("true" if v else "false")
       if [[ "$rb_secrets" != "[]" ]] && command -v node >/dev/null 2>&1; then
         printf '%s' "$rb_secrets" | node "${ROOT}/scripts/browser/secrets.js" learn "$run_dir" \
           || { warn "a typed secret could not be remembered, so the calls of this run are recorded without their content"
-               [[ -f "${run_dir}/.browser-secrets" ]] || echo unavailable > "${run_dir}/.browser-secrets"; }
+               [[ -f "${run_dir}/.browser-secrets" ]] || echo unavailable > "${run_dir}/.browser-secrets"
+               export QA_TOOLSTREAM_WITHHELD=1; } # this act is recorded: its typed value is out already
       fi
     else
       warn "redact-browser failed for ${tool_name}, recording a placeholder instead of risking a typed secret"
@@ -770,7 +771,7 @@ sys.stdout.write(body)
       elif has_py; then
         hook_cwd="$(python3 -c 'import json,sys; print(json.loads(sys.stdin.read()).get("cwd") or "")' <<< "$input" 2>/dev/null)"
       fi
-      screenshot_json="$(screenshot_capture "$tool_input" "$tool_response" "$hook_cwd" 2>/dev/null)" || screenshot_json=""
+      screenshot_json="$(screenshot_capture "$shot_input" "$shot_response" "$hook_cwd" 2>/dev/null)" || screenshot_json=""
       ;;
   esac
 
