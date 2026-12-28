@@ -1,0 +1,761 @@
+'use strict';
+// install.js — find what the configured browser driver needs, and install only what is missing.
+//
+//   findAgentBrowser(cfg, env, {headed}?) -> { path, version, source, env } | null
+//       source: "config" (browser.agentBrowserPath) | "path" | "kit". `env` holds the variables
+//       to add when starting it; it is {} for a copy that works by itself.
+//   findChromium(env, {headed}?) -> { path, source } | null
+//       source: "env" | "playwright" | "system".
+//   playwrightMcp(env) -> argv that starts the pinned Playwright MCP (kit copy, else npx).
+//   ensure(cfg, env, {need, headed, projectDir, log}?) -> {
+//       ok, driver, actions: [], missing: [], commands: [], restartRequired, message }
+//       need: "agent-browser" | "playwright" | "playwright-fallback"; default: the one cfg.driver
+//       starts with. ok means usable NOW, so it is false when restartRequired is true.
+//       `message` carries what the operator should read, also when ok. Synchronous.
+//
+// Rules:
+//   - installs only what is missing; never upgrades, replaces or edits a copy it did not install;
+//   - never runs `agent-browser install`, `upgrade` or `doctor --fix`;
+//   - Playwright as fallback is not installed up front, only on need "playwright-fallback";
+//   - with cfg.source "edited-drivers" (a project set up for Playwright before browser.driver
+//     existed) it only looks and reports;
+//   - every child process gets the `env` argument, never process.env.
+//
+// Environment:
+//   QA_BROWSER_HOME                kit directory (default $HOME/.local/share/qa-e2e-pilot/browser)
+//   QA_BROWSER_INSTALL_TIMEOUT_MS  limit for each install step
+//   QA_BROWSER_LOCK_WAIT_MS        how long to wait for another run's install
+//   AGENT_BROWSER_KEEP_SANDBOX     set: never add --no-sandbox
+//   QA_HARNESS                     claude | codex | pi | opencode, when it cannot be detected
+//   QA_BROWSER_SYSROOT, QA_BROWSER_NODE_VERSION   only with QA_BROWSER_TEST=1 (the suites)
+//
+// No dependencies; Node 18 syntax (agent-browser's npm package itself needs Node 22).
+
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const { spawnSync } = require('child_process');
+
+const AGENT_BROWSER_VERSION = '0.45.1';
+const PLAYWRIGHT_MCP_VERSION = '0.0.88';
+const AGENT_BROWSER_SPEC = `agent-browser@${AGENT_BROWSER_VERSION}`;
+const PLAYWRIGHT_MCP_SPEC = `@playwright/mcp@${PLAYWRIGHT_MCP_VERSION}`;
+const CLAUDE_PLUGIN = 'playwright@claude-plugins-official';
+const MIN_NODE_MAJOR = 22;
+
+const MINUTE = 60 * 1000;
+const NPM_TIMEOUT = 5 * MINUTE;
+const BROWSER_TIMEOUT = 10 * MINUTE;
+const CHECK_TIMEOUT = MINUTE;
+
+// ── small helpers ───────────────────────────────────────────────────────────
+
+function homeOf(env) {
+  return env.HOME || os.homedir();
+}
+
+function kitDir(env) {
+  return path.resolve(env.QA_BROWSER_HOME || path.join(homeOf(env), '.local', 'share', 'qa-e2e-pilot', 'browser'));
+}
+
+function testValue(env, name) {
+  return env.QA_BROWSER_TEST === '1' ? env[name] || '' : '';
+}
+
+// Absolute system paths go through here, so the suites never see the real machine.
+function systemPath(env, file) {
+  return path.join(testValue(env, 'QA_BROWSER_SYSROOT') || '/', file);
+}
+
+function positiveInt(value, fallback) {
+  return /^[1-9]\d*$/.test(value || '') ? Number(value) : fallback;
+}
+
+function isExecutable(file) {
+  try {
+    if (!fs.statSync(file).isFile()) return false;
+    fs.accessSync(file, fs.constants.X_OK);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function listDir(dir) {
+  try {
+    return fs.readdirSync(dir);
+  } catch {
+    return [];
+  }
+}
+
+function readJson(file) {
+  try {
+    return JSON.parse(fs.readFileSync(file, 'utf8'));
+  } catch {
+    return null;
+  }
+}
+
+function writeJson(file, data) {
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const staged = `${file}.${process.pid}.tmp`;
+  fs.writeFileSync(staged, `${JSON.stringify(data)}\n`);
+  fs.renameSync(staged, file);
+}
+
+function which(name, env) {
+  for (const dir of (env.PATH || '').split(path.delimiter)) {
+    if (!dir) continue;
+    const file = path.join(dir, name);
+    if (isExecutable(file)) return file;
+  }
+  return null;
+}
+
+function sleep(ms) {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+}
+
+function shellWord(word) {
+  return /^[\w@%+=:,./-]+$/.test(word) ? word : `'${word.replace(/'/g, `'\\''`)}'`;
+}
+
+function commandLine(argv) {
+  return argv.map(shellWord).join(' ');
+}
+
+// Runs argv[0] from env.PATH. Returns { ok, stdout, error }; error is a short readable text.
+function run(argv, env, { timeout, cwd } = {}) {
+  const file = path.isAbsolute(argv[0]) ? argv[0] : which(argv[0], env);
+  if (!file) return { ok: false, stdout: '', error: `${argv[0]} is not on PATH` };
+  const res = spawnSync(file, argv.slice(1), {
+    env, cwd, timeout, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 32 * 1024 * 1024,
+  });
+  const stdout = res.stdout || '';
+  if (!res.error && res.status === 0) return { ok: true, stdout, error: '' };
+  const output = (res.stderr || '').trim() || stdout.trim();
+  const tail = output.split('\n').slice(-15).join('\n');
+  let reason = `exit code ${res.status}`;
+  if (res.error) reason = res.error.code === 'ETIMEDOUT' ? `timed out after ${Math.round(timeout / 1000)} s` : res.error.message;
+  else if (res.signal) reason = `stopped by ${res.signal}`;
+  return { ok: false, stdout, error: tail ? `${reason}\n${tail}` : reason };
+}
+
+// ── versions ────────────────────────────────────────────────────────────────
+
+function parseVersion(text) {
+  const match = /(\d+)\.(\d+)\.(\d+)/.exec(text || '');
+  return match ? match.slice(1).map(Number) : null;
+}
+
+function isAtLeast(version, wanted) {
+  const a = parseVersion(version);
+  const b = parseVersion(wanted);
+  if (!a) return false;
+  for (let i = 0; i < 3; i++) if (a[i] !== b[i]) return a[i] > b[i];
+  return true;
+}
+
+function versionOf(file, env) {
+  const parsed = parseVersion(run([file, '--version'], env, { timeout: 15 * 1000 }).stdout);
+  return parsed ? parsed.join('.') : null;
+}
+
+// ── browsers ────────────────────────────────────────────────────────────────
+
+function isHeadlessShell(file) {
+  return /headless[-_]shell/i.test(path.basename(file));
+}
+
+function playwrightCaches(env) {
+  const home = homeOf(env);
+  const custom = env.PLAYWRIGHT_BROWSERS_PATH; // "0" means "inside node_modules", not a directory
+  return [
+    custom && custom !== '0' ? path.resolve(custom) : '',
+    path.join(home, 'Library', 'Caches', 'ms-playwright'),
+    path.join(env.XDG_CACHE_HOME || path.join(home, '.cache'), 'ms-playwright'),
+  ].filter(Boolean);
+}
+
+// The newest complete Playwright download of one kind. The folder below the revision differs by
+// platform and by Playwright version, so it is searched, not computed.
+function newestPlaywrightBrowser(env, prefix, binaries) {
+  let best = null;
+  for (const root of playwrightCaches(env)) {
+    for (const name of listDir(root)) {
+      if (!name.startsWith(prefix) || !/^\d+$/.test(name.slice(prefix.length))) continue;
+      const revision = Number(name.slice(prefix.length));
+      if (best && revision <= best.revision) continue;
+      const dir = path.join(root, name);
+      if (!fs.existsSync(path.join(dir, 'INSTALLATION_COMPLETE'))) continue;
+      for (const platformDir of listDir(dir)) {
+        const file = binaries.map((b) => path.join(dir, platformDir, b)).find(isExecutable);
+        if (file) {
+          best = { revision, path: file };
+          break;
+        }
+      }
+    }
+  }
+  return best && best.path;
+}
+
+function systemChrome(env) {
+  for (const name of ['google-chrome', 'google-chrome-stable', 'chromium', 'chromium-browser']) {
+    const file = which(name, env);
+    if (file) return file;
+  }
+  return ['opt/google/chrome/chrome', MAC_CHROME, 'Applications/Chromium.app/Contents/MacOS/Chromium']
+    .map((file) => systemPath(env, file)).find(isExecutable) || null;
+}
+
+const MAC_CHROME = 'Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
+const FULL_CHROMIUM = [
+  'chrome',
+  'Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing',
+  'Chromium.app/Contents/MacOS/Chromium',
+];
+
+function findChromium(env, { headed = false } = {}) {
+  const own = env.AGENT_BROWSER_EXECUTABLE_PATH;
+  if (own && isExecutable(own) && !(headed && isHeadlessShell(own))) return { path: own, source: 'env' };
+  const downloaded = (!headed && newestPlaywrightBrowser(env, 'chromium_headless_shell-', ['chrome-headless-shell', 'headless_shell']))
+    || newestPlaywrightBrowser(env, 'chromium-', FULL_CHROMIUM);
+  if (downloaded) return { path: downloaded, source: 'playwright' };
+  const system = systemChrome(env);
+  return system ? { path: system, source: 'system' } : null;
+}
+
+// Ubuntu blocks the user namespaces Chrome's sandbox needs unless root adds an AppArmor profile.
+function sandboxBlocked(env) {
+  if (env.AGENT_BROWSER_KEEP_SANDBOX) return false;
+  try {
+    const file = systemPath(env, 'proc/sys/kernel/apparmor_restrict_unprivileged_userns');
+    return fs.readFileSync(file, 'utf8').trim() === '1';
+  } catch {
+    return false;
+  }
+}
+
+function sandboxEnv(env) {
+  const args = env.AGENT_BROWSER_ARGS || '';
+  if (!sandboxBlocked(env) || args.includes('--no-sandbox')) return {};
+  return { AGENT_BROWSER_ARGS: args ? `${args},--no-sandbox` : '--no-sandbox' };
+}
+
+function browserEnv(env, chromium) {
+  return { ...(chromium ? { AGENT_BROWSER_EXECUTABLE_PATH: chromium.path } : {}), ...sandboxEnv(env) };
+}
+
+// ── agent-browser ───────────────────────────────────────────────────────────
+
+function hostLibc() {
+  const report = process.report.getReport();
+  return report.header.glibcVersionRuntime ? 'gnu' : 'musl';
+}
+
+// The native binary comes from an optional dependency, @agent-browser/cli-<platform>, so the
+// package works without its install script. Some npm versions install both Linux libc variants.
+function kitAgentBrowser(env) {
+  const scope = path.join(kitDir(env), 'node_modules', '@agent-browser');
+  const prefix = `cli-${process.platform}-`;
+  const file = process.platform === 'win32' ? 'agent-browser.exe' : 'agent-browser';
+  let binaries = listDir(scope)
+    .filter((name) => name.startsWith(prefix) && (process.platform === 'win32' || name.includes(`-${process.arch}`)))
+    .map((name) => ({ name, path: path.join(scope, name, 'bin', file) }))
+    .filter((entry) => {
+      try {
+        return fs.statSync(entry.path).size > 0;
+      } catch {
+        return false;
+      }
+    });
+  if (binaries.length > 1) {
+    const libc = hostLibc();
+    binaries = binaries.filter((entry) => entry.name.endsWith(`-${libc}`));
+  }
+  if (binaries.length === 0) return null;
+  const binary = binaries[0].path;
+  if (!isExecutable(binary)) {
+    try {
+      fs.chmodSync(binary, 0o755);
+    } catch {
+      return null;
+    }
+  }
+  return binary;
+}
+
+// What ensure() learned about a copy the kit does not own: "own" (works by itself), "sandbox"
+// (needs --no-sandbox) or "browser" (has no browser). Kept for that exact file only.
+function checksFile(env) {
+  return path.join(kitDir(env), 'checked.json');
+}
+
+function fileKey(file) {
+  const real = fs.realpathSync(file);
+  const { mtimeMs, size } = fs.statSync(real);
+  return { real, stamp: `${mtimeMs}:${size}` };
+}
+
+function knownMode(file, env) {
+  const { real, stamp } = fileKey(file);
+  const entry = (readJson(checksFile(env)) || {})[real];
+  return entry && entry.stamp === stamp ? entry.mode : null;
+}
+
+function rememberMode(file, mode, env) {
+  if (knownMode(file, env) === mode) return;
+  const { real, stamp } = fileKey(file);
+  try {
+    writeJson(checksFile(env), { ...(readJson(checksFile(env)) || {}), [real]: { stamp, mode } });
+  } catch { /* an unwritable kit directory only costs the next run another check */ }
+}
+
+function startEnv(found, env, headed) {
+  if (found.source === 'kit' || headed) return browserEnv(env, findChromium(env, { headed }));
+  const mode = knownMode(found.path, env);
+  if (mode === 'browser') return browserEnv(env, findChromium(env));
+  return mode === 'sandbox' ? sandboxEnv(env) : {};
+}
+
+// Returns { found, rejected }: rejected says why a copy that is present was not taken.
+function locate(cfg, env, headed) {
+  const configured = cfg.agentBrowserPath;
+  const candidates = configured
+    ? [{ source: 'config', path: configured }]
+    : [{ source: 'path', path: which('agent-browser', env) }, { source: 'kit', path: kitAgentBrowser(env) }];
+  const rejected = [];
+  for (const { source, path: file } of candidates) {
+    if (!file) continue;
+    if (!isExecutable(file)) {
+      rejected.push(`${file} is not an executable file`);
+      continue;
+    }
+    const version = versionOf(file, env);
+    if (!isAtLeast(version, AGENT_BROWSER_VERSION)) {
+      rejected.push(version
+        ? `${file} is version ${version}, older than the ${AGENT_BROWSER_VERSION} this kit needs`
+        : `${file} does not report a version`);
+      continue;
+    }
+    const found = { path: file, version, source };
+    return { found: { ...found, env: startEnv(found, env, headed) }, rejected };
+  }
+  return { found: null, rejected };
+}
+
+function findAgentBrowser(cfg, env, { headed = false } = {}) {
+  return locate(cfg, env, headed).found;
+}
+
+// Settings of the caller that would change what the check below starts.
+const SESSION_VARIABLES = ['SESSION', 'SESSION_NAME', 'RESTORE', 'STATE', 'PROFILE', 'CDP', 'AUTO_CONNECT', 'PROVIDER',
+  'HEADED', 'CAPTURE', 'ALLOWED_DOMAINS', 'MAX_SESSIONS'].map((name) => `AGENT_BROWSER_${name}`);
+
+// Opens one empty page and closes it. Its own namespace keeps it away from every other session,
+// including their session limit.
+function startsBrowser(file, extra, env) {
+  const childEnv = { ...env, ...extra, AGENT_BROWSER_NAMESPACE: 'qa-e2e-pilot-check', AGENT_BROWSER_IDLE_TIMEOUT_MS: '30000' };
+  for (const name of SESSION_VARIABLES) delete childEnv[name];
+  const session = `qa-check-${process.pid}-${Date.now().toString(36)}`;
+  const opened = run([file, '--session', session, 'open', 'about:blank'], childEnv, { timeout: CHECK_TIMEOUT });
+  run([file, '--session', session, 'close'], childEnv, { timeout: 15 * 1000 });
+  if (opened.ok) return { ok: true };
+  return {
+    ok: false,
+    error: opened.error,
+    noBrowser: /engine_not_installed|Chrome not found|no Playwright headless shell/i.test(opened.error),
+    sandbox: /No usable sandbox/i.test(opened.error),
+  };
+}
+
+// ── install lock ────────────────────────────────────────────────────────────
+
+function installTimeout(env, fallback) {
+  return positiveInt(env.QA_BROWSER_INSTALL_TIMEOUT_MS, fallback);
+}
+
+function isAlive(pid) {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return err.code === 'EPERM';
+  }
+}
+
+// Runs task() while holding <kit>/.install.lock, a directory that is renamed into place already
+// holding the holder's pid, so it never exists without one. Taking over a dead holder's lock
+// renames it to a name made from its token: a second waiter that judged the same lock dead then
+// fails to rename, instead of removing the new holder's lock.
+function withLock(env, task) {
+  const dir = kitDir(env);
+  const lock = path.join(dir, '.install.lock');
+  const holderFile = path.join(lock, 'holder.json');
+  const token = `${process.pid}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+  const maxAge = installTimeout(env, BROWSER_TIMEOUT) + 2 * MINUTE; // no step can hold it longer
+  const deadline = Date.now() + positiveInt(env.QA_BROWSER_LOCK_WAIT_MS, maxAge);
+  const staged = path.join(dir, `.claim-${token}`);
+  fs.mkdirSync(staged, { recursive: true });
+  fs.writeFileSync(path.join(staged, 'holder.json'), JSON.stringify({ pid: process.pid, host: os.hostname(), token, at: Date.now() }));
+  try {
+    for (;;) {
+      try {
+        fs.renameSync(staged, lock);
+        break;
+      } catch (err) {
+        if (!['ENOTEMPTY', 'EEXIST', 'EPERM'].includes(err.code) || !fs.existsSync(lock)) throw err;
+      }
+      const holder = readJson(holderFile);
+      if (holder) {
+        const dead = holder.host === os.hostname() && !isAlive(holder.pid);
+        if (dead || Date.now() - holder.at > maxAge) {
+          try {
+            fs.renameSync(lock, path.join(dir, `.stale-${String(holder.token).replace(/[^\w-]/g, '')}`));
+          } catch { /* another waiter took it over */ }
+          continue;
+        }
+      }
+      if (Date.now() > deadline) {
+        const who = holder ? `pid ${holder.pid} on ${holder.host}` : 'an unknown process';
+        throw new Error(`another install is still running (${who}). If it is not, delete ${lock} and run again.`);
+      }
+      sleep(200);
+    }
+    try {
+      return task();
+    } finally {
+      const holder = readJson(holderFile);
+      if (holder && holder.token === token) fs.rmSync(lock, { recursive: true, force: true });
+    }
+  } finally {
+    fs.rmSync(staged, { recursive: true, force: true });
+    for (const name of listDir(dir)) {
+      if (!name.startsWith('.stale-')) continue;
+      const stale = path.join(dir, name);
+      try {
+        if (Date.now() - fs.statSync(stale).ctimeMs > 60 * MINUTE) fs.rmSync(stale, { recursive: true, force: true });
+      } catch { /* already removed by another run */ }
+    }
+  }
+}
+
+// ── install steps ───────────────────────────────────────────────────────────
+
+function npmInstall(env, spec) {
+  // --include=optional: a user-level omit=optional would drop the package with the binary.
+  return ['npm', 'install', '--ignore-scripts', '--include=optional', '--save-exact', '--no-audit', '--no-fund',
+    '--prefix', kitDir(env), spec];
+}
+
+function nodeProblem(env) {
+  const version = testValue(env, 'QA_BROWSER_NODE_VERSION') || process.versions.node;
+  return Number(version.split('.')[0]) >= MIN_NODE_MAJOR ? null
+    : `${AGENT_BROWSER_SPEC} needs Node ${MIN_NODE_MAJOR} or later and this is Node ${version}. `
+      + 'Use a newer Node, or set browser.agentBrowserPath to an agent-browser you installed yourself.';
+}
+
+class Setup {
+  constructor(cfg, env, log) {
+    this.env = env;
+    this.log = log;
+    this.autoInstall = cfg.autoInstall !== false;
+    this.byHand = false; // something is missing that the operator must install
+    this.notes = [];
+    this.result = {
+      ok: true, driver: cfg.driver, actions: [], missing: [], commands: [], restartRequired: false, message: '',
+    };
+  }
+
+  // Installs one missing thing: argv, then isPresent() must hold. Returns true when it does.
+  install(what, argv, isPresent, { timeout, notInstalled, problem } = {}) {
+    const command = commandLine(argv);
+    if (!this.autoInstall) {
+      this.byHand = true;
+      this.result.missing.push(what);
+      this.result.commands.push(command);
+      return false;
+    }
+    if (problem) return this.fail(problem, what);
+    const step = () => {
+      if (isPresent()) return true; // another run installed it while this one waited
+      this.log(`Installing ${what}: ${command}`);
+      const res = run(argv, this.env, { timeout: installTimeout(this.env, timeout), cwd: kitDir(this.env) });
+      if (res.ok && isPresent()) {
+        this.result.actions.push(`installed ${what}: ${command}`);
+        return true;
+      }
+      this.result.commands.push(command);
+      return this.fail(`Installing ${what} failed.\nCommand: ${command}\nError: ${res.ok ? notInstalled : res.error}`, what);
+    };
+    try {
+      return withLock(this.env, step);
+    } catch (err) {
+      this.result.commands.push(command);
+      return this.fail(`Installing ${what} failed: ${err.message}\nCommand: ${command}`, what);
+    }
+  }
+
+  fail(message, missing) {
+    this.result.ok = false;
+    if (missing) this.result.missing.push(missing);
+    this.notes.push(message);
+    return false;
+  }
+
+  finish() {
+    const { result } = this;
+    if (this.byHand) {
+      result.ok = false;
+      this.notes.push(`Missing: ${result.missing.join(', ')}. browser.autoInstall is false, so nothing was installed. Run:\n`
+        + result.commands.map((c) => `  ${c}`).join('\n'));
+    }
+    result.message = this.notes.join('\n');
+    return result;
+  }
+}
+
+function installChromium(setup, headed) {
+  const argv = headed ? ['npx', '--yes', 'playwright', 'install', 'chromium']
+    : ['npx', '--yes', 'playwright', 'install', '--only-shell', 'chromium'];
+  const isPresent = () => {
+    const chromium = findChromium(setup.env, { headed });
+    return chromium !== null && chromium.source !== 'system';
+  };
+  return setup.install('chromium', argv, isPresent, {
+    timeout: BROWSER_TIMEOUT, notInstalled: 'the command succeeded, but no Chromium was found afterwards',
+  });
+}
+
+function ensureAgentBrowser(setup, cfg, headed) {
+  const { env } = setup;
+  let { found, rejected } = locate(cfg, env, headed);
+  if (!found && cfg.agentBrowserPath) {
+    setup.fail(`browser.agentBrowserPath cannot be used: ${rejected[0]}. Correct it, or empty it to use the copy on PATH or the kit's own.`,
+      'agent-browser');
+    return;
+  }
+  if (rejected.length > 0) setup.notes.push(`Using the kit's own agent-browser: ${rejected.join('; ')}. That copy was left as it is.`);
+  if (!found) {
+    const installed = setup.install('agent-browser', npmInstall(env, AGENT_BROWSER_SPEC), () => kitAgentBrowser(env) !== null, {
+      timeout: NPM_TIMEOUT,
+      problem: nodeProblem(env),
+      notInstalled: `npm succeeded, but the native binary for ${process.platform}-${process.arch} is not there`,
+    });
+    if (!installed) {
+      // List every command at once when the operator installs by hand.
+      if (!setup.autoInstall && !findChromium(env, { headed })) installChromium(setup, headed);
+      return;
+    }
+    found = locate(cfg, env, headed).found;
+    if (!found) {
+      setup.fail(`The installed agent-browser does not run: ${kitAgentBrowser(env)}`, 'agent-browser');
+      return;
+    }
+  }
+  ensureItStarts(setup, found, headed);
+}
+
+// Proves that the chosen copy can start a browser, installing one when it has none.
+function ensureItStarts(setup, found, headed) {
+  const { env } = setup;
+  const managed = found.source === 'kit' || headed;
+  if (managed && !findChromium(env, { headed }) && !installChromium(setup, headed)) return;
+
+  let mode = managed ? 'browser' : 'own';
+  const extra = () => (mode === 'browser' ? browserEnv(env, findChromium(env, { headed })) : mode === 'sandbox' ? sandboxEnv(env) : {});
+  let check = startsBrowser(found.path, extra(), env);
+  if (!check.ok && mode === 'own' && check.sandbox && Object.keys(sandboxEnv(env)).length > 0) {
+    mode = 'sandbox';
+    check = startsBrowser(found.path, extra(), env);
+  }
+  if (!check.ok && mode === 'own' && check.noBrowser) {
+    if (!findChromium(env) && !installChromium(setup, false)) return;
+    mode = 'browser';
+    check = startsBrowser(found.path, extra(), env);
+  }
+  // An installed Chrome that will not start here is not the end: Playwright's own build may.
+  if (!check.ok && mode === 'browser' && (findChromium(env, { headed }) || {}).source === 'system') {
+    if (!installChromium(setup, headed)) return;
+    check = startsBrowser(found.path, extra(), env);
+  }
+  if (!check.ok) {
+    setup.fail(`agent-browser is installed (${found.path}) but its browser does not start.\nError: ${check.error}`, 'chromium');
+    return;
+  }
+  if (!managed) rememberMode(found.path, mode, env);
+}
+
+// ── Playwright ──────────────────────────────────────────────────────────────
+
+function kitPlaywrightMcp(env) {
+  const dir = path.join(kitDir(env), 'node_modules', '@playwright', 'mcp');
+  const cli = path.join(dir, 'cli.js');
+  const manifest = readJson(path.join(dir, 'package.json'));
+  return manifest && manifest.version === PLAYWRIGHT_MCP_VERSION && fs.existsSync(cli) ? cli : null;
+}
+
+function playwrightMcp(env) {
+  const cli = kitPlaywrightMcp(env);
+  return cli ? [process.execPath, cli] : ['npx', '--yes', PLAYWRIGHT_MCP_SPEC];
+}
+
+function ensurePlaywrightFallback(setup, cfg) {
+  if (cfg.driver === 'agent-browser') {
+    setup.fail('browser.driver is "agent-browser", so Playwright is never used. Set it to "both" to cover this action.');
+    return;
+  }
+  // It attaches to agent-browser's browser over CDP, so it needs no browser of its own.
+  if (kitPlaywrightMcp(setup.env)) return;
+  setup.install('@playwright/mcp', npmInstall(setup.env, PLAYWRIGHT_MCP_SPEC), () => kitPlaywrightMcp(setup.env) !== null, {
+    timeout: NPM_TIMEOUT, notInstalled: 'npm succeeded, but the package is not there',
+  });
+}
+
+// { name, sure }: sure is false when nothing identifies the harness.
+function harnessOf(env) {
+  if (env.QA_HARNESS) return { name: env.QA_HARNESS, sure: true };
+  if (env.CLAUDECODE) return { name: 'claude', sure: true };
+  const installedIn = { '.agents': 'codex', '.pi': 'pi', '.opencode': 'opencode' };
+  for (const part of __dirname.split(path.sep)) if (installedIn[part]) return { name: installedIn[part], sure: true };
+  return { name: 'claude', sure: false };
+}
+
+function ensureClaudePlugin(setup, lookOnly) {
+  const { env, result } = setup;
+  const install = ['claude', 'plugin', 'install', CLAUDE_PLUGIN];
+  const listPlugin = () => {
+    const res = run(['claude', 'plugin', 'list', '--json'], env, { timeout: 20 * 1000 });
+    if (!res.ok) return { error: res.error };
+    try {
+      return { entries: JSON.parse(res.stdout).filter((entry) => entry.id === CLAUDE_PLUGIN) };
+    } catch {
+      return { error: 'its plugin list could not be read' };
+    }
+  };
+  const { entries, error } = listPlugin();
+  if (error) {
+    setup.notes.push(`The Playwright plugin was not checked: ${error.split('\n')[0]}.`);
+    return;
+  }
+  const marker = path.join(kitDir(env), 'plugin-installed.json');
+  if (entries.some((entry) => entry.enabled !== false)) {
+    const installed = readJson(marker);
+    if (installed && env.CLAUDE_PID && installed.pid === env.CLAUDE_PID) askForRestart();
+    return;
+  }
+  if (entries.length > 0) {
+    const enable = `claude plugin enable ${CLAUDE_PLUGIN}`;
+    result.commands.push(enable);
+    const text = `The Playwright plugin is installed but switched off. Switch it on with: ${enable}, then restart the session.`;
+    if (lookOnly) setup.notes.push(text);
+    else setup.fail(text, CLAUDE_PLUGIN);
+    return;
+  }
+  if (lookOnly) {
+    result.missing.push(CLAUDE_PLUGIN);
+    setup.notes.push(`The Playwright plugin is not installed. Install it with: ${commandLine(install)}`);
+    return;
+  }
+  const isPresent = () => (listPlugin().entries || []).some((entry) => entry.enabled !== false);
+  if (!setup.install(CLAUDE_PLUGIN, install, isPresent, { timeout: 3 * MINUTE, notInstalled: 'the plugin is still not listed' })) return;
+  if (!env.CLAUDECODE) return; // no session is open yet, so the next one loads it
+  if (env.CLAUDE_PID) {
+    try {
+      writeJson(marker, { pid: env.CLAUDE_PID });
+    } catch { /* only the reminder on a second run is lost */ }
+  }
+  askForRestart();
+
+  function askForRestart() {
+    result.ok = false;
+    result.restartRequired = true;
+    setup.notes.push('The Playwright plugin was installed. Restart the session, then start the run again: '
+      + 'new browser tools only load in a new session.');
+  }
+}
+
+const MCP_CONFIGS = {
+  codex: ['.codex/config.toml', '~/.codex/config.toml'],
+  pi: ['.pi/mcp.json'],
+  opencode: ['opencode.json', '~/.config/opencode/opencode.json'],
+};
+
+// The Playwright server this harness starts: its version and the browser its arguments choose.
+function configuredMcp(harness, env, projectDir) {
+  for (const name of MCP_CONFIGS[harness] || []) {
+    const file = name.startsWith('~/') ? path.join(homeOf(env), name.slice(2)) : path.join(projectDir, name);
+    let text;
+    try {
+      text = fs.readFileSync(file, 'utf8');
+    } catch {
+      continue;
+    }
+    const match = /@playwright\/mcp(?:@([\w.-]+))?([^\]]*)/.exec(text);
+    if (!match) continue;
+    const option = (flag) => (new RegExp(`${flag}["',\\s=]+([^"',\\s]+)`).exec(match[2]) || [])[1];
+    return {
+      spec: `@playwright/mcp@${match[1] || PLAYWRIGHT_MCP_VERSION}`,
+      browser: option('--browser'),
+      ownBrowser: Boolean(option('--executable-path') || option('--cdp-endpoint')),
+    };
+  }
+  return { spec: PLAYWRIGHT_MCP_SPEC, browser: undefined, ownBrowser: false };
+}
+
+// The server's version decides which browser build it accepts, so its own installer is used.
+// Without --browser it starts Google Chrome, which only the system can install.
+function ensureMcpBrowser(setup, harness, projectDir) {
+  const { env, result } = setup;
+  const server = configuredMcp(harness, env, projectDir);
+  if (server.ownBrowser || env.PLAYWRIGHT_MCP_EXECUTABLE_PATH || env.PLAYWRIGHT_MCP_CDP_ENDPOINT) return;
+  const wanted = server.browser || env.PLAYWRIGHT_MCP_BROWSER || 'chrome';
+  const chromeFiles = ['opt/google/chrome/chrome', MAC_CHROME].map((file) => systemPath(env, file));
+  if (wanted === 'chrome' && chromeFiles.some(isExecutable)) return;
+
+  const browser = wanted === 'chrome' ? 'chromium' : wanted;
+  const installer = [server.spec, 'install-browser'];
+  const isPresent = () => {
+    const fetch = setup.autoInstall ? '--yes' : '--no-install';
+    const res = run(['npx', fetch, ...installer, '--dry-run', browser], env, { timeout: 2 * MINUTE, cwd: homeOf(env) });
+    const dirs = [...res.stdout.matchAll(/Install location:\s+(\S.*)/g)].map((m) => m[1].trim());
+    return res.ok && dirs.length > 0
+      && dirs.every((dir) => dir === '<system>' || fs.existsSync(path.join(dir, 'INSTALLATION_COMPLETE')));
+  };
+  const present = isPresent() || setup.install(browser, ['npx', '--yes', ...installer, browser], isPresent, {
+    timeout: BROWSER_TIMEOUT, notInstalled: 'the browser is still not there',
+  });
+  if (present && wanted === 'chrome') {
+    result.ok = false;
+    result.restartRequired = true;
+    setup.notes.push('Google Chrome is not installed, so Playwright\'s own Chromium is there instead. Add "--browser", "chromium" '
+      + `to the arguments of ${server.spec} in the ${harness} MCP configuration, then restart the session.`);
+  }
+}
+
+// ── ensure ──────────────────────────────────────────────────────────────────
+
+function ensure(cfg, env = process.env, options = {}) {
+  const { headed = false, projectDir = process.cwd(), log = () => {} } = options;
+  const need = options.need || (cfg.driver === 'playwright' ? 'playwright' : 'agent-browser');
+  const setup = new Setup(cfg, env, log);
+  if (need === 'agent-browser') {
+    ensureAgentBrowser(setup, cfg, headed);
+  } else if (need === 'playwright-fallback') {
+    ensurePlaywrightFallback(setup, cfg);
+  } else if (need === 'playwright') {
+    const harness = harnessOf(env);
+    const lookOnly = cfg.source === 'edited-drivers';
+    if (harness.name === 'claude') ensureClaudePlugin(setup, lookOnly || !harness.sure);
+    else if (!lookOnly) ensureMcpBrowser(setup, harness.name, projectDir);
+  } else {
+    throw new Error(`ensure: unknown need ${JSON.stringify(need)}`);
+  }
+  return setup.finish();
+}
+
+module.exports = {
+  AGENT_BROWSER_VERSION, PLAYWRIGHT_MCP_VERSION, findAgentBrowser, findChromium, playwrightMcp, ensure, kitDir,
+};
