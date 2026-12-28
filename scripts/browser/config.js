@@ -11,6 +11,7 @@
 //   autoInstall:      boolean,
 //   agentBrowserPath: string               absolute, or "" when not set
 //   cdpEndpoint:      string | null        first drivers[] entry that attaches to a browser
+//   attach:           boolean              that entry is also the first one, so runs use it by default
 // }
 // Throws on an invalid value, an unreadable or malformed file, and an unsafe QA_RUN_ID.
 //
@@ -164,6 +165,7 @@ function resolveDriver(projectDir, env = process.env) {
     autoInstall: autoInstall !== false,
     agentBrowserPath: resolvePath(agentBrowserPath || '', projectDir, env),
     cdpEndpoint: cdpEndpointOf(drivers),
+    attach: Array.isArray(drivers) && drivers.length > 0 && cdpEndpointOf(drivers.slice(0, 1)) !== null,
   };
 }
 

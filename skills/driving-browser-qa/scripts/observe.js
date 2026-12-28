@@ -135,6 +135,7 @@ function installObserve() {
     buf.round++;
     var root = document.querySelector(opts.digestSelector || 'body') || document.body;
 
+    var SECRET = /passw|passcode|passphrase|secret|token|api.?key|credential|one-time-code|otp|cvv|cvc|cc-(number|csc)/i;
     var interactive = Array.prototype.slice.call(root.querySelectorAll('button, a[href], input, select, [role=button], [role=link]'))
       .slice(0, 80).map(function (el) {
         var r = el.getBoundingClientRect();
@@ -147,7 +148,8 @@ function installObserve() {
         return {
           tag: el.tagName.toLowerCase(),
           testid: testid ? String(testid).slice(0, 64) : undefined,
-          label: (el.getAttribute('aria-label') || el.value || (el.textContent || '').trim()).slice(0, 40),
+          // never the value of a password, one-time-code or card field: this payload is stored as evidence
+          label: (el.getAttribute('aria-label') || (SECRET.test([el.type, el.autocomplete, el.name, el.id].join(' ')) ? '' : el.value) || (el.textContent || '').trim()).slice(0, 40),
           href: href ? String(href).slice(0, 128) : undefined,
           visible: r.width > 0 && r.height > 0
         };

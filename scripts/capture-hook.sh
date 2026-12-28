@@ -608,6 +608,12 @@ print("true" if v else "false")
   # args are recorded in full. A redact failure never records the args
   # unredacted: for Bash and the browser typing tools alike, a failed/empty
   # redact output is replaced by a placeholder marker instead. ---
+  # scripts/browser.sh records its own acts, with typed secrets removed. The shell command that called
+  # it holds the same arguments as typed, so neither it nor its output is stored a second time.
+  if [[ "$tool_name" == "Bash" ]] && [[ "$tool_input" == *browser.sh* ]]; then
+    tool_input='{"command":"<browser.sh call: its acts are recorded under agent-browser__browser_*>"}'
+    tool_response='"<withheld: see the recorded browser acts>"'
+  fi
   local args_json="$tool_input"
   local browser_secrets="[]" browser_redact_failed="false"
   if [[ "$tool_name" == "Bash" ]]; then

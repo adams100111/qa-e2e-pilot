@@ -394,4 +394,25 @@ lw_hook jq
 check "load-window: no active run -> allow (fail-open)" "$RC" "0"
 rm -rf "$LW"
 
+# --- agent-browser: raw calls during a run, and the wrapper's own event names (ADR-0038) ---
+AB="$(mktemp -d)"; mkdir -p "$AB/.qa/runs/r1"; echo r1 > "$AB/.qa/runs/latest"
+ab_raw() { OUT="$(cd "$AB" && jq -cn --arg c "$1" '{tool_name:"Bash",tool_input:{command:$c}}' | QA_ENGINE="${2:-}" bash "$HOOK" 2>/dev/null)"; RC=$?; }
+printf '%s\n' '{"seq":1,"tool":"agent-browser__browser_click","args":{}}' > "$AB/.qa/runs/r1/toolstream.jsonl"
+for c in 'agent-browser --session x click "#a"' 'cd /x && agent-browser click @e1' 'FOO=1 timeout 20 agent-browser open http://a' '/usr/bin/agent-browser eval 1' 'npx agent-browser@0.45.1 fill @e1 x' 'x=$(agent-browser get url)' $'true\nagent-browser close --all' 'if true; then agent-browser click a; fi'; do
+  ab_raw "$c"; check "raw agent-browser is denied: ${c:0:44}" "$RC" "2"
+done
+contains "the denial names the recorded command" "$OUT" "scripts/browser.sh"
+ab_raw 'agent-browser click @e1' python3; check "raw agent-browser is denied on the python3 path" "$RC" "2"
+for c in 'agent-browser --version' 'agent-browser skills get core' 'agent-browser session list' 'grep -rn agent-browser docs' 'git commit -m "feat: agent-browser click"' "echo 'x; agent-browser click a'" 'ls node_modules/agent-browser/bin' 'bash scripts/browser.sh browser_click {}' $'cat <<EOF\nagent-browser click\nEOF' 'ls'; do
+  ab_raw "$c"; check "not denied: ${c:0:44}" "$RC" "0"
+done
+printf '%s\n' '{"seq":1,"tool":"mcp__plugin_playwright_playwright__browser_click","args":{}}' > "$AB/.qa/runs/r1/toolstream.jsonl"
+ab_raw 'agent-browser click @e1'; check "a run on Playwright does not gate other agent-browser work" "$RC" "0"
+printf '%s\n' '{"seq":1,"tool":"agent-browser__browser_navigate","args":{}}' > "$AB/.qa/runs/r1/toolstream.jsonl"
+(cd "$AB" && printf '%s' '{"tool_name":"agent-browser__browser_navigate","tool_input":{"url":"x"}}' | bash "$HOOK" >/dev/null 2>&1); check "load-window gate covers agent-browser events" "$?" "2"
+touch -t 202001010000 "$AB/.qa/runs/r1/toolstream.jsonl"
+ab_raw 'agent-browser click @e1'; check "a finished run does not gate later work" "$RC" "0"
+rm -rf "$AB"
+check "plugin.json sends Bash to this hook" "$(jq -r '.hooks.PreToolUse[0].matcher|startswith("Bash|")' "$ROOT/.claude-plugin/plugin.json")" "true"
+
 echo "---"; echo "PASS=$PASS FAIL=$FAIL"; [[ "$FAIL" -eq 0 ]]

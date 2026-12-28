@@ -109,6 +109,12 @@ check "spoof: observe.js + appended fetch POST IS mutating" "$(mut "() => { $OBS
 ; fetch('/api/x', {method:'POST'}); }")" "true"
 check "spoof: prepended form submit before observe.js IS mutating" "$(mut "document.forms[0].submit();
 $OBS_SRC")" "true"
+for f in detecting-visual-ux/scripts/ux-detectors.js detecting-interaction-ux/scripts/overlay-stack.js; do
+  SRC="$(cat "$HERE/../../skills/$f")"
+  check "classify: ${f##*/} as shipped is NOT mutating" "$(mut "$SRC")" "false"
+  check "classify: ${f##*/} edited IS mutating" "$(mut "${SRC/window.__/window.app.x = 1; window.__}")" "true"
+  check "classify: ${f##*/} plus a write IS mutating" "$(mut "$SRC; localStorage.setItem('a','b')")" "true"
+done
 check "spoof: observe name/marker only (no shipped body) IS mutating" \
   "$(mut "/* observe.js -- the CONSOLIDATED observe-round payload */ window.__qaObserveInstalled = true; window.fetch = function () { return Promise.resolve(new Response('{}')); };")" "true"
 
