@@ -165,7 +165,7 @@ own_browser_gate() {
   [[ "$3" == *browser.sh* && "$3" != *--run* ]] || return 0
   local mine session_run
   mine="$(owner_read "${QA_BASE}/.callers/a-$1-${2:-main}")"; session_run="$(owner_read "${QA_BASE}/.callers/s-$1")"
-  [[ -n "$mine" && -n "$session_run" && "$mine" != "$session_run" ]] || return 0
+  [[ -n "$mine" && "$mine" != "?" && -n "$session_run" && "$mine" != "$session_run" ]] || return 0
   deny "this session also works on run ${session_run}, so browser.sh would use the browser of that run. Add --run ${mine}"
 }
 
@@ -235,9 +235,9 @@ main() {
       sid="$(python3 -c 'import json,sys; print(json.loads(sys.stdin.read()).get("session_id") or "")' <<< "$input" 2>/dev/null)"
       agent="$(python3 -c 'import json,sys; print(json.loads(sys.stdin.read()).get("agent_id") or "")' <<< "$input" 2>/dev/null)"
     fi
+    owner_bind "$sid" "$agent"
     RUN="$(owner_resolve "$sid" "$agent")"
     if [[ "$tool_name" == "Bash" ]]; then
-      owner_is_engine "$tool_input" && owner_before "$sid" "$agent"
       own_browser_gate "$sid" "$agent" "$tool_input"
     else
       page_gate "$sid"
@@ -248,6 +248,7 @@ main() {
   # (ADR-0038). It would act on the page without a record, past every gate below.
   if [[ "$tool_name" == "Bash" ]]; then
     raw_browser_gate "$tool_input"
+    [[ -z "${QA_HOOK_RUN:-}" ]] && owner_writes "$tool_input" && owner_before "$sid" "$agent" # last: a refused command has no mark
     return 0
   fi
 

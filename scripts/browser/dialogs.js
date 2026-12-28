@@ -25,6 +25,7 @@ const { Worker, isMainThread, parentPort, workerData } = require('worker_threads
 const pause = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 const read = (f) => { try { return JSON.parse(fs.readFileSync(f, 'utf8')); } catch (e) { return null; } };
 const write = (f, v) => { const tmp = f + '.' + process.pid; fs.writeFileSync(tmp, JSON.stringify(v), { mode: 0o600 }); fs.renameSync(tmp, f); };
+const remove = (dir) => fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 });
 const running = (pid) => { try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; } };
 
 class Keeper {
@@ -47,7 +48,8 @@ class Keeper {
     return null;
   }
   state() { return read(path.join(this.rec.dir, 'state.json')); }
-  alive() { return running(this.rec.pid) && !!this.state(); }
+  // The keeper writes its own pid: after a restart the number can belong to any other program.
+  alive() { const s = this.state(); return !!s && s.pid === this.rec.pid && running(this.rec.pid); }
   // The dialog to answer now: the last one that opened.
   open() { const s = this.state(); return s && s.dialogs.length ? s.dialogs[s.dialogs.length - 1] : null; }
   tell(cmd) {
@@ -61,7 +63,12 @@ class Keeper {
   }
   answer(dialog, accept, text) { return this.tell({ do: 'answer', id: dialog.id, accept, text }); }
   watch(target) { return this.tell({ do: 'watch', target }); }
-  stop() { try { process.kill(this.rec.pid); } catch (e) { /* ended */ } fs.rmSync(this.rec.dir, { recursive: true, force: true }); }
+  // It ends by itself as soon as its folder is gone. Nothing is ever killed by a remembered number.
+  stop() {
+    const ours = this.alive();
+    remove(this.rec.dir);
+    for (const until = Date.now() + 3000; ours && running(this.rec.pid) && Date.now() < until; pause(5));
+  }
 }
 
 // ── one command that can be left waiting ────────────────────────────────────
@@ -70,14 +77,14 @@ let worker = null, count = 0;
 function run(keeper, bin, argv, opts) {
   if (!worker) { worker = new Worker(__filename, { workerData: 'runner' }); worker.unref(); }
   const dir = keeper.rec.dir, base = path.join(dir, 'c' + process.pid + '-' + ++count), sab = new SharedArrayBuffer(12), flag = new Int32Array(sab);
-  const known = new Set((keeper.state() || { dialogs: [] }).dialogs.map((d) => d.id));
+  const before = keeper.state() || { dialogs: [] }, known = new Set(before.dialogs.map((d) => d.id));
   worker.postMessage({ bin, argv, env: opts.env, input: opts.input, base, sab });
   for (const until = Date.now() + opts.timeout; ;) {
     Atomics.wait(flag, 0, 0, 10);
     if (Atomics.load(flag, 0) === 1) return finished(base, Atomics.load(flag, 1));
     if (Atomics.load(flag, 0) === 2) { const message = fs.readFileSync(base + '.err', 'utf8'); clear(base); return { error: { message } }; }
     const s = keeper.state(), pid = Atomics.load(flag, 2);
-    if (pid && s && s.dialogs.some((d) => !known.has(d.id))) return { waiting: { base, pid } };
+    if (pid && s && s.dialogs.some((d) => !known.has(d.id))) return { waiting: { base, pid, input: before.input } };
     if (Date.now() > until) { if (pid) { try { process.kill(pid); } catch (e) { /* ended */ } } clear(base); return { timedOut: true }; }
   }
 }
@@ -110,8 +117,13 @@ function runner() {
 }
 
 // ── the keeper process ──────────────────────────────────────────────────────
+// When a dialog is open, agent-browser says "clicked" both for the click that opened it and for one that a
+// timer's dialog swallowed (measured). So the keeper counts the input that did reach the page, from a script
+// world of its own that the page cannot see. The count arrives before the page's own handler runs.
+const WORLD = 'qa-input', INPUTS = ['click', 'auxclick', 'contextmenu', 'mouseup', 'drop', 'keydown'];
+const INPUT = 'for (const t of ' + JSON.stringify(INPUTS) + ') addEventListener(t, (e) => { if (e.isTrusted) __qaInput(t); }, { capture: true, passive: true });';
 function keep(dir) {
-  const { ws: url, target } = read(path.join(dir, 'config.json')), state = { ready: false, done: 0, failed: '', dialogs: [] };
+  const { ws: url, target } = read(path.join(dir, 'config.json')), state = { pid: process.pid, ready: false, done: 0, failed: '', dialogs: [], input: {} };
   const save = () => { try { write(path.join(dir, 'state.json'), state); } catch (e) { process.exit(0); } }; // the dir is gone: nobody needs it
   const quit = (why) => { if (!state.ready) { state.error = why; save(); } else fs.rmSync(dir, { recursive: true, force: true }); process.exit(0); };
   const ws = new WebSocket(url), calls = new Map(), owned = new Set(), pages = new Map(); let id = 0, dialogs = 0;
@@ -119,7 +131,11 @@ function keep(dir) {
   const own = async (t) => { if (owned.has(t)) return; owned.add(t); await call('Target.attachToTarget', { targetId: t, flatten: true }).catch(() => owned.delete(t)); };
   const drop = (session) => { const left = state.dialogs.filter((d) => d.session !== session); if (left.length !== state.dialogs.length) { state.dialogs = left; save(); } };
   const on = {
-    'Target.attachedToTarget': (p) => { pages.set(p.sessionId, p.targetInfo.targetId); call('Page.enable', {}, p.sessionId).catch(() => {}); },
+    'Target.attachedToTarget': (p) => {
+      pages.set(p.sessionId, p.targetInfo.targetId);
+      for (const [m, a] of [['Page.enable'], ['Runtime.enable'], ['Runtime.addBinding', { name: '__qaInput', executionContextName: WORLD }], ['Page.addScriptToEvaluateOnNewDocument', { source: INPUT, worldName: WORLD, runImmediately: true }]]) call(m, a, p.sessionId).catch(() => {});
+    },
+    'Runtime.bindingCalled': (p) => { if (p.name === '__qaInput' && INPUTS.includes(p.payload)) { state.input[p.payload] = (state.input[p.payload] || 0) + 1; save(); } },
     'Target.detachedFromTarget': (p) => { owned.delete(pages.get(p.sessionId)); pages.delete(p.sessionId); drop(p.sessionId); },
     'Target.targetCreated': (p) => { if (p.targetInfo.type === 'page' && owned.has(p.targetInfo.openerId)) own(p.targetInfo.targetId); },
     'Page.javascriptDialogOpening': (p, session) => { state.dialogs.push({ id: ++dialogs, session, type: p.type, message: String(p.message || '').slice(0, 2000) }); save(); },
@@ -147,7 +163,8 @@ function keep(dir) {
       if (target) { await call('Target.setDiscoverTargets', { discover: true }); await own(target); } else await call('Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: false, flatten: true, filter: [{ type: 'page' }] });
       await call('Browser.getVersion');                // what was sent before this has been handled
       state.ready = true; save();
-      fs.watch(dir, look); setInterval(() => (fs.existsSync(dir) ? look() : process.exit(0)), 1000);
+      const tick = () => (fs.existsSync(dir) ? look() : process.exit(0));
+      fs.watch(dir, tick).on('error', tick); setInterval(tick, 500);
     } catch (e) { quit(e.message); }
   };
 }

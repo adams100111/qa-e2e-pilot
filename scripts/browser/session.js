@@ -25,6 +25,9 @@ const { scrub } = require('./secrets.js');
 const dialogs = require('./dialogs.js');
 
 // The daemon's log names some commands differently.
+// The commands that change the page, and the input that must have reached it for "done" to be true.
+const ACTS = /^(open|back|click|dblclick|fill|type|press|select|hover|drag|upload|check|uncheck|eval|tab)$/;
+const PROOF = { click: ['click', 'auxclick', 'contextmenu'], dblclick: ['click', 'auxclick'], check: ['click'], uncheck: ['click'], press: ['keydown'], drag: ['mouseup', 'drop'] };
 const LOGGED = { eval: 'evaluate', open: 'navigate' };
 
 class DriverError extends Error {
@@ -58,7 +61,8 @@ class Session {
     // A typed secret can stand in an address or a script. The page to open again is then the site itself.
     const clean = (t) => (typeof t === 'string' ? scrub(this.dir, t, 'other') : t);
     const page = (u) => { if (clean(u) === u) return u; try { return new URL(u).origin + '/'; } catch (e) { return ''; } };
-    const held = (w) => w && Object.assign({}, w, { payload: clean(w.payload) });
+    const deep = (v) => (v && typeof v === 'object' ? (Array.isArray(v) ? v.map(deep) : Object.fromEntries(Object.entries(v).map(([k, x]) => [k, deep(x)]))) : clean(v));
+    const held = (w) => w && Object.assign({}, w, { payload: clean(w.payload) }, w.act ? { act: deep(w.act) } : {});
     const rec = Object.assign({}, this.rec, { url: page(this.rec.url), waiting: held(this.rec.waiting), lostWait: held(this.rec.lostWait), calls: this.rec.calls.map((c) => (c.payload === undefined ? c : Object.assign({}, c, { payload: clean(c.payload) }))), events: this.rec.events.map((e) => (e.url ? Object.assign({}, e, { url: page(e.url) }) : e)) });
     fs.writeFileSync(tmp, JSON.stringify(rec, null, 1) + '\n');
     fs.renameSync(tmp, this.file);
@@ -93,7 +97,9 @@ class Session {
       r = dialogs.run(keeper, this.bin, argv, { env: this.env(), input, timeout });
       if (r.waiting) {
         this.rec.waiting = Object.assign(r.waiting, { verb: args[0], payload: opts.payload, batch: opts.batch });
-        throw Object.assign(this.dialogOpened(), { acted: true }); // this command was sent, and opened it or was overtaken by it
+        // An act was sent. It opened the dialog or was overtaken by it: only its reply can tell (finish).
+        const verbs = opts.batch ? opts.batch.verbs : [args[0]];
+        throw Object.assign(this.dialogOpened(), { acted: verbs.some((v) => ACTS.test(v)) && !(args[0] === 'tab' && args[1] === 'list') });
       }
       if (r.timedOut) r.error = { code: 'ETIMEDOUT' };
     } else r = spawnSync(this.bin, argv, { env: this.env(), encoding: 'utf8', input, timeout, maxBuffer: 256 * 1024 * 1024 });
@@ -107,7 +113,7 @@ class Session {
     }
     let reply;
     try { reply = JSON.parse(r.stdout.trim().split('\n').pop()); }
-    catch (e) { throw new DriverError('agent-browser gave no readable reply to "' + args[0] + '": ' + (r.stderr || r.stdout || 'exit ' + r.status).trim().slice(0, 500)); }
+    catch (e) { throw Object.assign(new DriverError('agent-browser gave no readable reply to "' + args[0] + '": ' + (r.stderr || r.stdout || 'exit ' + r.status).trim().slice(0, 500)), { unread: true }); }
     if (reply && reply.recorded && Number.isInteger(reply.recorded.seq)) this.claim(reply.recorded.seq, opts.payload);
     if (Array.isArray(reply)) return reply;
     if (!reply.success) {
@@ -131,16 +137,21 @@ class Session {
   // Several commands in one call, on stdin: values never appear in the process list. Batch rows carry
   // no step number, so the steps are claimed by verb and order from the daemon's log.
   batch(cmds) {
-    let before = 0;
-    try { if (this.stepLog) before = this.lastSeq(); } catch (e) { e.acted = false; throw e; }
+    const before = this.stepLog ? this.lastSeq() : 0;
     const rows = this.send(['batch'], { input: JSON.stringify(cmds), batch: { before, verbs: cmds.map((c) => c[0]) } });
     this.owe(before, cmds.map((c) => c[0]));
     if (!Array.isArray(rows)) throw new DriverError('agent-browser gave an unexpected batch reply');
     return rows;
   }
   // The steps of a batch are read afterwards. A dialog can come in between: then the next command does it.
-  owe(before, verbs) { (this.rec.unclaimed = this.rec.unclaimed || []).push({ before, verbs }); try { this.settleClaims(); } catch (e) { if (!e.dialogOpened) throw e; } }
-  settleClaims() { while (this.rec.unclaimed && this.rec.unclaimed.length) { this.claimBatch(this.rec.unclaimed[0].before, this.rec.unclaimed[0].verbs); this.rec.unclaimed.shift(); } }
+  owe(before, verbs) { (this.rec.unclaimed = this.rec.unclaimed || []).push({ before, verbs }); this.settleClaims(); }
+  settleClaims() {
+    while (this.rec.unclaimed && this.rec.unclaimed.length) {
+      const c = this.rec.unclaimed[0];
+      try { this.claimBatch(c.before, c.verbs); } catch (e) { if (e.dialogOpened) return; this.gap(); } // unread steps are a hole in the log, no reason to stop
+      this.rec.unclaimed.shift();
+    }
+  }
   claimBatch(before, verbs) {
     const steps = this.stepLog ? this.steps().filter((s) => s.seq > before) : [];
     // Only the verb is compared: the daemon logs a snapshot ref under the element's own name.
@@ -160,7 +171,7 @@ class Session {
     if (k.alive()) return k;
     // It was killed. A command that waited for a dialog goes on, because Chrome dismisses the dialog then.
     this.rec.keeper = null;
-    if (this.rec.waiting && fs.existsSync(k.rec.dir)) { this.rec.lostDir = k.rec.dir; this.rec.lostWait = this.rec.waiting; this.rec.waiting = null; } else k.stop();
+    if (this.rec.waiting && fs.existsSync(k.rec.dir)) { this.rec.lostDir = k.rec.dir; this.rec.lostWait = this.rec.waiting; this.rec.waiting = null; } else k.stop(); // not alive: this only removes the folder
     return null;
   }
   // Only the step log makes commands wait for a dialog, so without it no keeper is needed.
@@ -191,29 +202,55 @@ class Session {
     return note;
   }
   // No dialog is open any more: take in the command that was waiting, and what was answered meanwhile.
+  // Returns what the caller has to know about it.
   finish() {
     const w = this.rec.waiting, k = this.keeper(); let r = null, note = '';
-    for (const until = Date.now() + 90000; w && !r;) {
+    for (const until = Date.now() + 60000; w && !r;) {
       if (k && k.open()) throw this.dialogOpened();    // the page went straight on to its next dialog
       r = dialogs.reply(w);
-      if (!r && Date.now() > until) throw new DriverError('the dialog was answered, but the command that opened it did not finish');
+      if (!r && Date.now() > until) { r = { status: 1, stdout: '', stderr: 'it did not finish' }; this.rec.calls.push({ seq: null, verb: LOGGED[w.verb] || w.verb, payload: w.payload }); }
       if (!r) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
     }
     this.rec.dialog = false; this.rec.waiting = null;
     if (r) {
+      let out = null, err = null;
       if (w.batch) (this.rec.unclaimed = this.rec.unclaimed || []).push(w.batch);
-      try { this.read(r, [w.verb], { payload: w.payload }); } catch (e) { note = e.message; }
+      try { out = this.read(r, [w.verb], { payload: w.payload }); } catch (e) { err = e; }
+      this.settleClaims();
+      // A person may take long to answer, and the page itself did open.
+      if (err && w.verb === 'open' && /^Timed out after \d+ms waiting for load state/.test(err.message)) { err = null; out = {}; }
+      note = w.act ? this.settled(w, out, err) : (err ? err.message : '');
     }
     this.settleClaims();
     while (this.rec.answers && this.rec.answers.length) { this.external(this.rec.answers[0], this.rec.url, 'dialogs'); this.rec.answers.shift(); }
-    return /^Timed out after \d+ms waiting for load state/.test(note) ? '' : note; // a person may take long to answer
+    return note;
+  }
+  // An act whose reply came late: recorded when it was done, and only then.
+  settled(w, out, err) {
+    const what = w.act.cap + (w.act.args.target ? ' ' + w.act.args.target : '');
+    const rows = Array.isArray(out) ? out : [], bad = rows.find((x) => !x.success);
+    if (!err && bad) err = new Error(String(bad.error || 'it failed'));
+    const unsure = err ? err.unread || /timed? ?out/i.test(err.message) : !this.arrived(w, rows.length ? rows.map((x) => x.result || x.data) : [out.data]);
+    if (unsure) {
+      this.gap();
+      return 'It is not known whether ' + what + ', which was waiting for the dialog, was done, so it is not recorded. Read the page: when it was not done, do it again. A criterion that spans this moment has no independent log; for that, start the criterion again.';
+    }
+    if (err) return what + ', which was waiting for the dialog, was not done and is not recorded: ' + scrub(this.dir, String(err.message), 'other').replace(/\. Resolve it with .*$/, '') + '. Do it again if it is still needed.';
+    if (this.onSettled) this.onSettled(w.act, out && out.data);
+    return '';
+  }
+  // agent-browser reports input as done when a dialog was open by then, also when that dialog swallowed it.
+  arrived(w, data) {
+    if (!data.some((d) => d && d.dialogOpened)) return true;
+    const k = this.keeper(), s = k && k.state(), count = (from) => (PROOF[w.verb] || []).reduce((n, t) => n + ((from || {})[t] || 0), 0);
+    return !!s && !!w.input && count(s.input) > count(w.input);
   }
 
   // What a killed watcher left: the reply of the command it held, and its folder.
   salvage() {
-    if (!this.rec.lostDir) return;
+    if (!this.rec.lostDir) return '';
     this.rec.waiting = this.rec.lostWait; this.rec.lostWait = null;
-    try { if (this.rec.waiting) this.finish(); } finally { fs.rmSync(this.rec.lostDir, { recursive: true, force: true }); this.rec.lostDir = null; }
+    try { return this.rec.waiting ? this.finish() : ''; } finally { fs.rmSync(this.rec.lostDir, { recursive: true, force: true }); this.rec.lostDir = null; }
   }
 
   steps() {
@@ -250,11 +287,11 @@ class Session {
         newTab(); r = this.send(['open', '--', url], first);
       }
     } catch (e) {
-      if (!e.acted) {
-        if (fresh && e.exit !== 3) { this.unwatch(); try { this.send(['close']); } catch (x) { /* it never started */ } } // nobody else would close it
-        throw e;
-      }
-      r = { data: { url: e.leaving ? this.rec.url : url }, dialog: e.message };
+      if (e.acted) { // it goes on when the dialog is answered, in a browser that is open now
+        if (fresh) { this.rec.open = true; this.event('session-opened', { state: this.rec.state || undefined }); }
+        if (!e.leaving) this.rec.url = url;
+      } else if (fresh && e.exit !== 3) { this.unwatch(); try { this.send(['close']); } catch (x) { /* it never started */ } } // nobody else would close it
+      throw e;
     }
     if (fresh) { this.rec.open = true; this.event('session-opened', { state: this.rec.state || undefined }); }
     this.rec.url = (r.data && r.data.url) || url;
@@ -316,12 +353,14 @@ class Session {
 
   // The browser is gone and its unread steps with it: say so in the log, so no criterion that spans
   // this moment can be called independently checked.
+  gap() {
+    if (!this.stepLog) return;
+    const doc = this.readLog();
+    doc.steps.push({ command: 'gap', gap: true });
+    this.writeLog(doc);
+  }
   lost() {
-    if (this.stepLog) {
-      const doc = this.readLog();
-      doc.steps.push({ command: 'gap', gap: true });
-      this.writeLog(doc);
-    }
+    this.gap();
     this.event('session-lost', { url: this.rec.url });
     this.reset();
   }
@@ -353,9 +392,13 @@ class Session {
       try { this.harvest(); } catch (e) { failed = e; }
       this.unwatch();                               // it ends with the browser, and the reply is still to be read
       this.send(['close']);                         // whatever the log does, no browser is left running
+      if (this.rec.waiting) this.gap();             // the act that waited was never settled
       if (failed) { this.lost(); this.save(); throw failed; }
       this.reset();
-    } else this.lost();
+    } else {
+      this.lost();
+      try { this.send(['close']); } catch (e) { /* nothing was left */ } // the daemon can outlive its browser, and holds a session of this machine
+    }
     this.event('session-closed'); this.save();
     return true;
   }

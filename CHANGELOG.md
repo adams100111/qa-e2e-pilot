@@ -16,6 +16,8 @@ and **qa-kit** (the step-gated process shell). Releases are git tags `{plugin-na
   Opening and answering one took two minutes on agent-browser; now it takes as long as any other act. The
   act that opened the dialog reports it with its text, also when the page opens one while it loads, later
   by itself, or when it is left. (Before, a page with a dialog on load did not open at all.)
+- **An act is no longer recorded when a dialog swallowed it.** The act under way is recorded once the dialog is
+  answered and it is certain that it was done. Otherwise the answer says so, and nothing is recorded.
 - **Two runs at the same time no longer mix their calls.** Each call is recorded for, and acts in, the run
   of the session or subagent that made it. Before, everything went to the run that was started last.
   `browser.sh` takes `--run <run-id>`. After a call from a session that has no run of its own, use

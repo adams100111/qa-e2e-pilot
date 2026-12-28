@@ -35,7 +35,7 @@ Capability and argument names are the same as the Playwright MCP tools; `browser
 - **One session per run**, called `main`. `--lane <name>` on a call uses another session. Lanes are only for the ship profile's independent read-only rows and for race rows (see `fanning-out-criteria`). Exit 3 means no session slot is free: run those rows one at a time in the main session.
 - **One command at a time per lane.** A second one waits for the first, up to 3 minutes, then exits 1.
 - **Arguments over 100 KB are refused**: they could not be checked and recorded whole.
-- **Dialogs.** An open `alert`, `confirm`, `prompt` or `beforeunload` blocks every other call until `browser_handle_dialog`.
+- **Dialogs.** An open `alert`, `confirm`, `prompt` or `beforeunload` blocks every other call until `browser_handle_dialog`. The act that was under way is recorded once you answer. Read that reply: when it says the act was not done, or that this is not known, look at the page and do the act again if it is missing.
 - **First use can take minutes** (it may install the browser). Give the shell call a long timeout.
 
 **Load window.** `browser_navigate` waits for the page, reads its requests, records both and prints the failed ones. A separate `browser_network_requests` afterwards is allowed but not needed. On Playwright it is still required after every navigation.

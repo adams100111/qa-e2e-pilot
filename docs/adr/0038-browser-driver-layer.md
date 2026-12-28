@@ -74,6 +74,10 @@ The full table is in `skills/driving-browser-qa/references/driver-capabilities.m
   22, which agent-browser needs too; without it, or when it cannot connect, commands wait as before. In an
   attached browser it watches only the session's own tab and the pages that tab opens. Each answer is
   written to the action log as an act made by the kit (`via: "dialogs"`).
+- **An act that a dialog leaves waiting is recorded when its reply says it was done**, not before. For a click,
+  the reply is the same when a timer's dialog swallowed the click (measured with 0.45.1), so the same second
+  connection counts the clicks and keys that reached the page, from a script world the page cannot see. An act
+  whose outcome cannot be told is not recorded, and the action log gets a gap.
 - **Two runs at the same time stay apart.** A call belongs to the run of its caller, not to the run that was
   started last (`scripts/run-owner.sh`). Claude Code's hooks get a session id, and an `agent_id` for a
   subagent (measured); the shell knows the session id only. So the journal ties a session to its run, the

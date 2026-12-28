@@ -9,7 +9,8 @@ const fs = require('fs');
 const path = require('path');
 const { spawnSync } = require('child_process');
 const { Session, DriverError } = require('./session.js');
-const { caps, FALLBACK, after, target, requests, unseenFailures, unseenErrors } = require('./capabilities.js');
+const { maskUrl } = require('./mask.js');
+const { caps, result, FALLBACK, after, target, requests, unseenFailures, unseenErrors } = require('./capabilities.js');
 const { resolveDriver } = require('./config.js');
 
 const SCRIPTS = path.join(__dirname, '..');
@@ -151,10 +152,6 @@ function navigate(s, args, run) {
   const left = recordLate(s, run);
   const text = caps.browser_navigate(s, args);
   s.leaving = null;
-  if (s.rec.dialog) { // its load window is read as soon as the dialog is answered
-    s.rec.owed = true;
-    return { text: (left ? left + '\n' : '') + text, note: locked(run, () => record(run, 'agent-browser', 'browser_navigate', args, text)) };
-  }
   after(s, '');
   let seen;
   try { seen = caps.browser_network_requests(s, {}); } catch (e) { // the page did load: record that, and read the rest later
@@ -167,6 +164,26 @@ function navigate(s, args, run) {
   const note = locked(run, () => { record(run, 'agent-browser', 'browser_navigate', args, text); return record(run, 'agent-browser', 'browser_network_requests', {}, seen); });
   const bad = seen.split('\n').filter((l) => /=> \[(FAILED|[45]\d\d)\]/.test(l));
   return { text: (left ? left + '\n' : '') + text + (bad.length ? '\nFailed requests while loading:\n' + bad.join('\n') : ''), note };
+}
+// An act that a dialog left waiting. What is certain is recorded now; the act itself when the dialog is
+// answered and its reply says that it was done.
+function wait(s, run, verb, args, e) {
+  if (e.done) locked(run, () => record(run, 'agent-browser', verb, e.done, 'Partly done: ' + e.message));
+  const act = e.act || { cap: verb, args };
+  s.rec.waiting.act = { cap: act.cap, args: forRecord(act.cap, act.args) };
+  if (e.rest) process.exitCode = 1;
+  return e.message + '\nWhether ' + act.cap + ' was done is known, and recorded, once the dialog is answered.' + (e.rest ? ' ' + e.rest : '');
+}
+function settled(s, run, act, data) {
+  let text = 'Done';
+  if (act.cap === 'browser_evaluate') text = result(data);
+  if (act.cap === 'browser_navigate') {
+    if (data && data.url) s.rec.url = maskUrl(data.url);
+    text = 'Page: ' + s.rec.url + '\nTitle: ' + ((data && data.title) || '');
+    s.rec.owed = true;                               // its load window is read next
+  }
+  locked(run, () => record(run, 'agent-browser', act.cap, act.args, text));
+  if (act.cap === 'browser_tabs') { try { s.watch(); } catch (e) { /* the page it opened shows a dialog of its own */ } }
 }
 // The load window of a page whose loading a dialog interrupted: read as soon as nothing is open.
 function loaded(s, run) {
@@ -291,6 +308,7 @@ async function main() {
     const b = bins[headed] = bins[headed] || binary(cfg, headed);
     s.bin = b.path; s.extraEnv = b.env;
     s.stdin = o.json === '-'; s.remember = (fn) => locked(run, fn);
+    s.onSettled = (act, data) => settled(s, run, act, data);
     // Someone's own browser is used only when it is the project's first driver or was asked for.
     if (cfg.attach || (s.next || s.rec).attach) {
       if (!cfg.cdpEndpoint) refuse('no driver in drivers[] attaches to an open browser');
@@ -331,8 +349,16 @@ async function main() {
       if (keeper.open()) s.rec.dialog = true;
       else if (s.rec.dialog && o.verb !== 'browser_handle_dialog') s.rec.dialog = false;
     }
-    if (!(keeper && keeper.open())) { s.salvage(); if (s.rec.waiting) s.finish(); if (s.rec.open && !s.rec.dialog) s.settleClaims(); }
-    if (s.rec.open && !(keeper && s.rec.dialog) && !s.alive()) recover(s, run);
+    // First whether there still is a browser: nothing that waited in one that is gone can be read.
+    const gone = s.rec.open && !(keeper && s.rec.dialog) && !s.alive();
+    if (gone && o.verb !== 'browser_close') recover(s, run);
+    if (!gone && !(keeper && keeper.open())) {
+      const say = (t) => { if (t) process.stdout.write(t + '\n'); };
+      say(s.salvage());
+      if (s.rec.waiting && o.verb !== 'browser_handle_dialog') say(s.finish());
+      if (s.rec.open && !s.rec.dialog) s.settleClaims();
+      if (o.verb !== 'browser_handle_dialog') say(loaded(s, run).trim());
+    }
     if (s.rec.open && !s.rec.dialog) s.keep();
     if (!s.rec.open && o.verb !== 'browser_navigate' && o.verb !== 'browser_close') throw new DriverError('no page is open in this session. Start with browser_navigate.');
     if (s.rec.dialog && o.verb !== 'browser_handle_dialog' && o.verb !== 'browser_close') throw new DriverError('a page dialog is still open and blocks the page' + (keeper && keeper.open() ? ' (' + keeper.open().type + ': "' + keeper.open().message + '")' : '') + '. Answer it first with browser_handle_dialog.');
@@ -346,10 +372,11 @@ async function main() {
     if (o.verb === 'browser_navigate') loaded(s, run);
     if (o.verb === 'browser_navigate') locked(run, () => gate(o.verb, args)); else gate(o.verb, args);
     if (o.verb === 'browser_navigate') {
-      const n = navigate(s, args, run);
+      let n;
+      try { n = navigate(s, args, run); } catch (e) { if (!(e.acted && s.rec.waiting)) throw e; n = { text: wait(s, run, o.verb, args, e) }; }
       current(s); process.stdout.write(n.text + '\n' + (n.note ? '\n[qa] ' + n.note + '\n' : '')); return;
     }
-    const left = o.verb === 'browser_close' ? recordLate(s, run) : '';
+    const left = o.verb === 'browser_close' && !gone ? recordLate(s, run) : '';
     let text, driver = 'agent-browser';
     if (FALLBACK.has(o.verb)) {
       if (cfg.driver !== 'both') throw new DriverError('agent-browser cannot drop external files or data onto an element. Playwright can: set browser.driver to "both" in .qa/config.json. Otherwise record the criterion blocked with this reason.', 4);
@@ -366,7 +393,12 @@ async function main() {
       await require('./playwright-attach.js').attachAndCall({ argv: install.playwrightMcp(process.env), cdpUrl: (s.send(['get', 'cdp-url']).data || {}).cdpUrl, pageUrl: url, tool: o.verb, args: pass });
       s.external('drop ' + sel, url);
       text = after(s, 'Done');
-    } else text = caps[o.verb](s, args);
+    } else {
+      try { text = caps[o.verb](s, args); } catch (e) {
+        if (!(e.acted && s.rec.waiting)) throw e;
+        process.stdout.write(wait(s, run, o.verb, args, e) + '\n'); return;
+      }
+    }
     const note = locked(run, () => record(run, driver, o.verb, args, text));
     if (left) text = left + '\n' + text;
     text += loaded(s, run);

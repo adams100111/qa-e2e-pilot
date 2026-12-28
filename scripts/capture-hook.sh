@@ -540,8 +540,13 @@ main() {
   if [[ -n "${QA_HOOK_RUN:-}" ]]; then
     run_id="$QA_HOOK_RUN"
   else
-    owner_is_engine "$input" && owner_bind "$sid" "$agent" "$(extract_json_field "$(extract_json_object "$input" tool_input)" command)"
+    # What a shell command journaled counts for its caller, also when the command failed.
+    if [[ "$(extract_json_field "$input" tool_name)" == Bash ]] && owner_is_engine "$input"; then
+      local shell; shell="$(extract_json_object "$input" tool_input)"
+      owner_bind "$sid" "$agent" "$(extract_json_field "$shell" command)" "$([[ "$shell" =~ \"run_in_background\":\ ?true ]] || echo end)"
+    else owner_bind "$sid" "$agent"; fi
     owner_seen "$sid"
+    [[ "$(extract_json_field "$input" hook_event_name)" == PostToolUseFailure ]] && return 0   # nothing was done
     run_id="$(owner_resolve "$sid" "$agent")" || owner_rc=$?
   fi
   if [[ "$owner_rc" -eq 3 ]]; then
@@ -549,7 +554,7 @@ main() {
     case "$(extract_json_field "$input" tool_name)" in *browser_*)
       if [[ ! -e "${QA_BASE}/.callers/n-${sid}" || "$input" == *__browser_navigate\"* ]]; then
         : > "${QA_BASE}/.callers/n-${sid}"
-        emit_context "This browser call was not recorded for any QA run: the current run belongs to another session that is at work. To go on with a run here, use /qa-resume <run-id>. A new run records from its first journal event."
+        emit_context "This browser call was not recorded for any QA run: the current run belongs to another session that is at work, or two helpers wrote to their journals at the same moment. To go on with a run here, use /qa-resume <run-id>. A new run records from its first journal event."
       fi ;;
     esac
     return 0

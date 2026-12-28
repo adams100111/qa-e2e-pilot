@@ -338,8 +338,11 @@ if not isinstance(ev, str) or len(ev) == 0:
   local owner=""
   [[ -f "${QA_BASE}/.session-owner" ]] && IFS= read -r owner < "${QA_BASE}/.session-owner"
   # A note in a run that has reached its report is no browser work: it takes nothing from the active run.
+  # Entering another phase again is.
   local over=""
-  [[ -n "$owner" && "$owner" != "$run_id" && -s "$file" ]] && grep -Eq '"phase": ?"report"' "$file" && over=1
+  if [[ -n "$owner" && "$owner" != "$run_id" && -s "$file" ]] && grep '"phase_entered"' "$file" | tail -n 1 | grep -Eiq '"phase": ?"report"'; then
+    [[ "$event_json" == *'"phase_entered"'* ]] && ! grep -Eiq '"phase": ?"report"' <<< "$event_json" || over=1
+  fi
   if [[ -z "$child" && -z "$over" ]] && [[ "$owner" != "$run_id" || ! -s "$file" ]] && command -v node >/dev/null 2>&1; then
     local here="${BASH_SOURCE[0]%/*}" late="" fresh=""
     [[ -s "$file" ]] || fresh="--fresh"   # also when a run is started again under the same id
