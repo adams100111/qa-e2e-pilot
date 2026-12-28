@@ -509,6 +509,27 @@ contains "claude not on PATH: says it was not checked" "$(get "$OUT" 'd.message'
 new_case; fake_claude 'garbage'
 check "unreadable plugin list: never fails the run" "$(get "$(js 'm.ensure(cfg,env,{})' "$PW" CLAUDECODE=1)" 'd.ok')$(log | grep -c 'plugin install')" "true0"
 
+# A server given only on the command line (claude --mcp-config) is in no file: the project says so.
+new_case; fake_claude '[]'
+for auto in true false; do
+  : > "$LOG"; OUT="$(js 'm.ensure(cfg,env,{})' "{\"driver\":\"playwright\",\"source\":\"config\",\"playwrightServer\":\"own\",\"autoInstall\":$auto}" CLAUDECODE=1)"
+  check "playwrightServer own, autoInstall $auto: ok, nothing installed" "$(get "$OUT" 'd.ok+""+d.restartRequired+d.missing.length')$(log | grep -c 'plugin install')" "truefalse00"
+  contains "playwrightServer own, autoInstall $auto: says what is not recorded" "$(get "$OUT" 'd.message')" "gate and record only the official plugin"
+  contains "playwrightServer own, autoInstall $auto: says the server was not found in a file" "$(get "$OUT" 'd.message')" "--mcp-config"
+done
+new_case; fake_claude '[{"id":"playwright@claude-plugins-official","enabled":false}]'
+check "playwrightServer own: a plugin that is switched off does not matter" \
+  "$(get "$(js 'm.ensure(cfg,env,{})' '{"driver":"playwright","source":"config","playwrightServer":"own"}' CLAUDECODE=1)" 'd.ok')" "true"
+new_case; OUT="$(js 'm.ensure(cfg,env,{})' '{"driver":"playwright","source":"config","playwrightServer":"own"}' QA_HARNESS=codex)"
+check "playwrightServer own on another harness: ok, nothing run" "$(get "$OUT" 'd.ok')$(log | wc -l | tr -d ' ')" "true0"
+hint() { contains "$1: the message names browser.playwrightServer" "$(get "$2" 'd.message')" '"playwrightServer": "own"'; }
+new_case; fake_claude '[]'
+hint "plugin missing, autoInstall false" "$(js 'm.ensure(cfg,env,{})' '{"driver":"playwright","source":"config","autoInstall":false}' CLAUDECODE=1)"
+new_case; fake_claude '[]' 1; hint "plugin install failed" "$(js 'm.ensure(cfg,env,{})' "$PW" CLAUDECODE=1)"
+new_case; fake_claude '[]'; hint "plugin just installed" "$(js 'm.ensure(cfg,env,{})' "$PW" CLAUDECODE=1)"
+new_case; fake_claude '[{"id":"playwright@claude-plugins-official","enabled":false}]'; hint "plugin switched off" "$(js 'm.ensure(cfg,env,{})' "$PW" CLAUDECODE=1)"
+new_case; hint "browser install failed on codex" "$(js 'm.ensure(cfg,env,{})' "$PW" QA_HARNESS=codex FAKE_NPX_FAIL=1)"
+
 # A Claude user's own Playwright server is enough: not blocked, no plugin installed.
 own_server_ok() { # <name>
   local o; o="$(js 'm.ensure(cfg,env,{})' "$PW" CLAUDECODE=1)"

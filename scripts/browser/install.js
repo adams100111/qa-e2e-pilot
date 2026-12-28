@@ -22,6 +22,7 @@
 //   - Playwright as fallback is not installed up front, only on need "playwright-fallback";
 //   - with cfg.source "edited-drivers" (a project set up for Playwright before browser.driver
 //     existed) it only looks and reports;
+//   - with cfg.playwrightServer "own" it installs nothing for driver "playwright" and never fails;
 //   - every child process gets the `env` argument, never process.env.
 //
 // Environment:
@@ -835,6 +836,24 @@ function hasOwnPlaywrightServer(env, projectDir) {
     || dirs.some((dir) => isPlaywright((readJson(path.join(dir, '.mcp.json')) || {}).mcpServers, offInFile));
 }
 
+// The project brings its own server. It may be named only on the command line (claude --mcp-config),
+// which nothing here can see, so a server that is not found is said, never an error.
+function reportOwnServer(setup, harness, projectDir) {
+  if (harness !== 'claude') {
+    setup.notes.push('Using your own Playwright MCP server, so nothing was checked or installed for it.');
+    return;
+  }
+  setup.notes.push(OWN_SERVER_NOTE);
+  if (!hasOwnPlaywrightServer(setup.env, projectDir)) {
+    setup.notes.push('No Playwright server was found in the project\'s or user\'s Claude settings, so the session must get it another way, for example claude --mcp-config.');
+  }
+}
+
+const OWN_SERVER_NOTE = 'Using your own Playwright MCP server. On Claude Code the kit\'s hooks gate and record only the official plugin\'s '
+  + `browser tools (${CLAUDE_PLUGIN}), so calls through your server are not checked as they happen or recorded as independent evidence.`;
+const OWN_SERVER_HINT = 'If the session gets its Playwright server another way (for example claude --mcp-config), '
+  + 'set "browser": { "playwrightServer": "own" } in .qa/config.json; then nothing is installed for it.';
+
 function ensureClaudePlugin(setup, lookOnly, projectDir) {
   const { env, result } = setup;
   const install = ['claude', 'plugin', 'install', CLAUDE_PLUGIN];
@@ -850,8 +869,7 @@ function ensureClaudePlugin(setup, lookOnly, projectDir) {
   const { entries, error } = listPlugin();
   const pluginOn = !error && entries.some((entry) => entry.enabled !== false);
   if (!pluginOn && hasOwnPlaywrightServer(env, projectDir)) {
-    setup.notes.push('Using your own Playwright MCP server. The kit\'s hooks record only the official plugin\'s browser tools '
-      + `(${CLAUDE_PLUGIN}), so calls through your server are not recorded as independent evidence.`);
+    setup.notes.push(OWN_SERVER_NOTE);
     return;
   }
   if (error) {
@@ -995,8 +1013,10 @@ function ensure(cfg, env = process.env, options = {}) {
   } else if (need === 'playwright') {
     const harness = harnessOf(env);
     const lookOnly = cfg.source === 'edited-drivers';
-    if (harness.name === 'claude') ensureClaudePlugin(setup, lookOnly || !harness.sure, projectDir);
+    if (cfg.playwrightServer === 'own') reportOwnServer(setup, harness.name, projectDir);
+    else if (harness.name === 'claude') ensureClaudePlugin(setup, lookOnly || !harness.sure, projectDir);
     else if (!lookOnly) ensureMcpBrowser(setup, harness.name, projectDir);
+    if (!setup.result.ok || setup.byHand) setup.notes.push(OWN_SERVER_HINT);
   } else {
     throw new Error(`ensure: unknown need ${JSON.stringify(need)}`);
   }

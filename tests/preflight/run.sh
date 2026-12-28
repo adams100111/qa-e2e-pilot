@@ -170,13 +170,33 @@ for reader in "node and jq:$TOOLS" "no jq:$NOJQ" "no node:$NONODE"; do
   OUT="$(pf PATH="$P")"
   contains "$name: a ws endpoint is asked over http, at the root" "$(cat "$CURL_LOG")" "[--][http://127.0.0.1:$PORT/json/version]"
   not_contains "$name: a ws endpoint's browser id is not printed" "$OUT" "s3cret"
-  for bad in "-o$WORK/written" "--proxy=s3cret" "http://u:s3cret" "file:///s3cret"; do
+  ep "127.0.0.1:$PORT"; : > "$CURL_LOG"
+  OUT="$(pf PATH="$P")"; RC=$?
+  check "$name: a bare host:port runs" "$RC" "0"
+  contains "$name: a bare host:port is asked over http" "$(cat "$CURL_LOG")" "[--][http://127.0.0.1:$PORT/json/version]"
+  ep "kim:s3cret@[::1]:1/s3cret"; : > "$CURL_LOG"
+  OUT="$(pf PATH="$P")"
+  contains "$name: a bare IPv6 one with a path" "$(cat "$CURL_LOG")" "[--][http://kim:s3cret@[::1]:1/s3cret/json/version]"
+  contains "$name: a bare one is named" "$OUT" "CDP at http://[::1]:1 "
+  not_contains "$name: a bare one's login and path are not printed" "$OUT" "s3cret"
+  for bad in "-Ks3cret" "-Ks3cret:9222" "-o$WORK/written" "--proxy=s3cret" "http://u:s3cret" "file:///s3cret"; do
     ep "$bad"; : > "$CURL_LOG"; OUT="$(pf PATH="$P")"; RC=$?
     check "$name: $bad aborts" "$RC" "1"
     contains "$name: $bad: says what is wanted" "$OUT" "cdpEndpoint must be"
     check "$name: $bad never reaches curl or the output" "$(cat "$CURL_LOG" - <<<"$OUT" | grep -cE 's3cret|written')" "0"
   done
 done
+
+# An own MCP server that only the command line names: autoInstall false must not stop the run.
+rm -f "$WORK/installed"
+cfg "{$URL,\"browser\":{\"driver\":\"playwright\",\"autoInstall\":false}}"
+OUT="$(pf)"; RC=$?
+check "Playwright without the plugin, autoInstall false: aborts" "$RC" "1"
+contains "and names the setting for an own server" "$OUT" '"playwrightServer": "own"'
+cfg "{$URL,\"browser\":{\"driver\":\"playwright\",\"autoInstall\":false,\"playwrightServer\":\"own\"}}"
+OUT="$(pf)"; RC=$?
+check "playwrightServer own: runs" "$RC" "0"
+contains "playwrightServer own: says what is not recorded" "$OUT" "official plugin"
 
 cfg "{$BASE}"
 mkdir -p "$WORK/alone/.agents/skills/driving-browser-qa/scripts"; cp "$PF" "$WORK/alone/.agents/skills/driving-browser-qa/scripts/"
