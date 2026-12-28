@@ -20,7 +20,7 @@ the page to settle:
 1. **Viewport.** Resolve `variant.viewport` against `responsiveMatrix` by `id`
    (or a literal `WxH`) and call `browser_resize` with that width and height.
 2. **Color scheme.** Call the emulate-media capability
-   (`browser_emulate_media` on Playwright) with `colorScheme` set to the
+   (`browser_emulate_media`, on either driver) with `colorScheme` set to the
    variant's value. It changes `prefers-color-scheme` for the page, so an app
    that themes from the media query switches at once. An app with its own
    theme toggle that ignores the media query is a finding for the report

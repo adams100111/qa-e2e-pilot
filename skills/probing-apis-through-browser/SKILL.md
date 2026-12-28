@@ -57,7 +57,7 @@ Use **browser_network_requests** (list) to find the failing call, then **browser
 ```
 1. Call browser_network_requests — list all captured requests.
 2. Identify the call of interest by URL pattern, method, and/or status code.
-3. Call browser_network_request with that request's id to read:
+3. Call browser_network_request with that request's number in the list ({"index": N}) to read:
      - actual URL (catches path mismatches, e.g. /init vs /initialize)
      - HTTP status
      - response body (full JSON envelope, validation errors, enum lists)
@@ -93,7 +93,7 @@ Prerequisites:
    ```js
    return await probe({ url: '/api/trpc/governance.templateList' });
    ```
-3. Pass the combined text to **browser_evaluate**. Never `browser_run_code_unsafe` — `scripts/block-hook.sh` denies it unconditionally on every phase, any payload (RCE-equivalent); if `browser_evaluate` is genuinely unavailable on the configured driver, record the probe step `blocked` instead of substituting it.
+3. Pass the combined text to **browser_evaluate**. On agent-browser steps 1–3 are one call: `{"filename":"<path to backend-probe.js>","then":"return await probe({ url: \"/api/trpc/governance.templateList\" });"}`. Never `browser_run_code_unsafe` — `scripts/block-hook.sh` denies it unconditionally on every phase, any payload (RCE-equivalent); if `browser_evaluate` is genuinely unavailable on the configured driver, record the probe step `blocked` instead of substituting it.
 4. Capture the returned object: `{ ok, status, url, body, durationMs }`.
 
 The script uses `credentials:'include'` so the existing session cookies authenticate the call automatically. It refuses any non-GET unless `allowWrite:true` is explicitly passed. It strips auth headers from anything it echoes and truncates body to 8 000 chars.
@@ -136,6 +136,8 @@ async () => {
                       "body": {"name": "test-fixture"}, "allowWrite": true, "csrf": "laravel-xsrf"});
 }
 ```
+On agent-browser send the same payload as `filename` (the script) and `then` (the one `return await
+probe({…});` line); `browser.sh` runs the same check on it.
 - `method` ∈ POST | PUT | PATCH | DELETE, `allowWrite` must be `true`; allowed keys are `url`,
   `method`, `body`, `allowWrite`, `csrf`. `csrf: "laravel-xsrf"` sends `X-XSRF-TOKEN` from the
   `XSRF-TOKEN` cookie (Laravel/Sanctum), `csrf: "meta"` sends `X-CSRF-TOKEN` from
@@ -152,8 +154,8 @@ affordance by design — "PATCH another user's registration → 403", "POST with
 422" — is tagged `api-write` in the checklist. Its act is the one sanctioned write probe (it is
 never a substitute for a UI act a human could perform — ADR-0015 still governs those), and its
 evidence is `probe`, not `human-action`: record the write's status/shape with
-`--source-ref seq:<N>` naming that captured `browser_evaluate` (the last line of
-`.qa/runs/<run>/toolstream.jsonl` right after the call), then bake the persisted outcome as usual.
+`--source-ref seq:<N>` naming that captured `browser_evaluate` (the newest event in
+`.qa/runs/<run>/toolstream.jsonl` whose `tool` ends in `browser_evaluate`, right after the call), then bake the persisted outcome as usual.
 qa-verify overrides an `api-write` pass whose probe evidence is not bound to a captured sanctioned
 write probe, or whose config does not allow API writes.
 

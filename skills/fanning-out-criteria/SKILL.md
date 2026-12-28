@@ -1,6 +1,6 @@
 ---
 name: fanning-out-criteria
-description: Use when the checklist produced by generating-qa-checklist contains criteria tagged independent/read-only or race, and you need to run those specific criteria in parallel across the driver pool. Implements the narrow opt-in fan-out path described in ADR-0003. Do NOT invoke for ordinary criteria — the vast majority run sequentially in driving-browser-qa without this skill. This is a v1.1 capability.
+description: Use when the checklist produced by generating-qa-checklist contains criteria tagged independent/read-only or race, and you need to run those specific criteria in parallel sessions. Implements the narrow opt-in fan-out path described in ADR-0003. Do NOT invoke for ordinary criteria — the vast majority run sequentially in driving-browser-qa without this skill. This is a v1.1 capability.
 ---
 
 # Fanning Out Criteria
@@ -69,29 +69,30 @@ Run this for every criterion before assigning it to a driver. Answer each questi
 
 - [ ] Read `drivers` and `maxParallel` from `.qa/config.json`.
 - [ ] From the list of drivers, remove any that pre-flight marked unreachable.
-- [ ] Count reachable drivers: `available = len(reachable_drivers)`.
+- [ ] Find the parallel sessions you can have, `available`. On **agent-browser** (or `both`) one driver runs many: each criterion gets its own `--lane <name>` session, and the limit is the machine's free session slots. On **Playwright** it is `len(reachable_drivers)`.
 - [ ] The concurrency cap is `min(maxParallel, available)`.
-- [ ] Assign fanned criteria to drivers round-robin up to the cap. If eligible criteria outnumber the cap, queue the remainder and run them as earlier fanned criteria complete.
-- [ ] Never assign more than one race-test pair to the same driver simultaneously — a race test already uses two sessions on coordinated drivers.
+- [ ] **Exit 3 from `browser.sh` means no slot is free.** Stop opening lanes and run the remaining rows one at a time in the main session. It is not a failure of the row.
+- [ ] Assign fanned criteria to lanes (agent-browser) or drivers (Playwright) round-robin up to the cap. If eligible criteria outnumber the cap, queue the remainder and run them as earlier fanned criteria complete.
+- [ ] Never assign more than one race-test pair to the same driver (Playwright) simultaneously — a race test already uses two sessions on coordinated drivers.
 
 ### Step 2b — Ship profile lanes (D7, ADR-0030)
 
 Under the ship profile, read `maxParallel` and the rows from the run's `effective-config.json` and `checklist.json`, not raw `.qa/config.json` (`profile.sh resolve` fills `maxParallel: 3` unless the user set it).
 
 - [ ] The rows `generate-ship-criteria.sh` emits for the load-clean sweep, read-only deny rows, ownership-isolation rows and ux revisits carry `independent` + `read-only`. They go through the decision list above like any other row, so they fan out across up to `min(maxParallel, available)` contexts.
-- [ ] Each fanned row runs as its own `persona`: load that persona's storageState into the context, and record its identity (persona-identity binding) before its first row.
+- [ ] Each fanned row runs as its own `persona`: load that persona's storageState into its session, and record its identity (persona-identity binding) before its first row.
 - [ ] Journey rows (rows with a `journey` field) never carry `independent` and always stay sequential, at the primary variant, in step order. Deny rows tagged `api-write` or `deny-write-deferred` and every `input-validation` row stay sequential too (they write or try to).
-- [ ] A ux-revisit row's `variant` (viewport, locale, color scheme) is applied inside its own context (see detecting-visual-ux `references/variants.md`), so a fanned dark/mobile revisit never changes the primary session's size or theme.
+- [ ] A ux-revisit row's `variant` (viewport, locale, color scheme) is applied inside its own session, after its first navigate (see detecting-visual-ux `references/variants.md`), so a fanned dark/mobile revisit never changes the primary session's size or theme.
 
 ### Step 3 — Isolate Sessions (Read-Only Fan-Out)
 
-For each `read-only` eligible criterion assigned to a driver:
+For each `read-only` eligible criterion assigned to a lane or driver:
 
-- [ ] Open a **separate browser context** on that driver (use `browser_tabs` capability or the driver's session-spawn mechanism — each context is an isolated Session with its own cookies).
-- [ ] Load the criterion's storageState into that context before navigating (same `auth.storageState` path as the sequential path — these are read-only sessions so sharing the auth file is safe).
+- [ ] Open an **isolated Session** with its own cookies. agent-browser: `browser.sh open-session --state <file> --lane <name>`, then put `--lane <name>` on **every** call of that criterion. Playwright: a separate browser context (`browser_tabs` or the driver's session-spawn mechanism). A new tab in the same agent-browser session is not isolated: it shares the cookies.
+- [ ] Load the criterion's storageState into that session before navigating (same `auth.storageState` path as the sequential path — these are read-only sessions so sharing the auth file is safe).
 - [ ] Run the criterion in its Session: navigate, snapshot (`browser_snapshot`), probe network (`browser_network_requests`), assert against the oracle.
 - [ ] Do NOT write to backend state. If a step would write, stop: the criterion was mis-tagged. Mark it `error`, move it to `sequential-criteria`, and run it sequentially after the fan-out batch completes.
-- [ ] After the criterion resolves, close the context and checkpoint the verdict via checkpointing-qa-memory. Evidence goes into the shared run dir: `.qa/runs/<run-id>/evidence/<criterion-id>/`.
+- [ ] After the criterion resolves, close the session (agent-browser: `browser_network_requests`, then `browser_close '{}' --lane <name>`; this frees the slot) and checkpoint the verdict via checkpointing-qa-memory. Evidence goes into the shared run dir: `.qa/runs/<run-id>/evidence/<criterion-id>/`.
 
 ### Step 4 — Sequential Criteria Run Normally
 
@@ -102,8 +103,8 @@ All criteria in `sequential-criteria` run after (or interleaved with, but never 
 A race test coordinates ≥2 sessions to act on the **same backend entity** at the same time. The goal is to prove the backend enforces a constraint — not to prove parallelism works.
 
 - [ ] Identify the shared entity: the same record ID, same endpoint, same primary key.
-- [ ] Open one Session per participant (at least 2), each with its own isolated browser context and its own storageState.
-- [ ] Synchronize the trigger: both sessions must reach the "about to submit" state before either fires. Use a ready-gate approach — prepare each session independently (navigate, fill form, reach the final confirm/submit step), then trigger both within the same agent turn so they fire as close together as possible.
+- [ ] Open one Session per participant (at least 2), each isolated and with its own storageState (agent-browser: one `--lane` per participant). With exit 3 on the second one there is no way to race: checkpoint `blocked` with "no free browser session" and re-run later.
+- [ ] Synchronize the trigger: both sessions must reach the "about to submit" state before either fires. Use a ready-gate approach — prepare each session independently (navigate, fill form, reach the final confirm/submit step), then trigger both so they fire as close together as possible. agent-browser: one shell command, `bash "$B" browser_click '{…}' --lane a & bash "$B" browser_click '{…}' --lane b & wait` (each act waits for its page to settle, so two commands in a row do not race). Playwright: both calls within the same agent turn.
 - [ ] Assert the correct outcome — pick exactly one from the criterion's oracle:
   - **Uniqueness / idempotency:** exactly one write succeeds; the duplicate is rejected (e.g. 409 Conflict, unique-constraint error, or idempotent no-op). Verify `browser_network_requests` on both sessions.
   - **Optimistic lock:** one session's write wins; the other receives a stale-version error or a conflict response.
@@ -151,14 +152,14 @@ Place `C-003` in `sequential-criteria`. Run it on the primary driver via driving
 
 ---
 
-### Eval 2 — Legitimate read-only fan-out (2 drivers)
+### Eval 2 — Legitimate read-only fan-out (2 sessions)
 
-**Given:** Criteria `C-011` ("governance overview page renders correct share-class count badge, read-only") and `C-012` ("cap table PDF export link returns 200, no auth bypass, read-only") are both tagged `independent: true, read-only: true`. Two drivers are reachable; `maxParallel = 2`.
+**Given:** Criteria `C-011` ("governance overview page renders correct share-class count badge, read-only") and `C-012` ("cap table PDF export link returns 200, no auth bypass, read-only") are both tagged `independent: true, read-only: true`. Two sessions are available; `maxParallel = 2`.
 
 **Do:**
 1. Apply the eligibility list to each: no writes, no multiplicity, no baking dependency, no multi-step flow, no race tag → both ELIGIBLE for read-only fan-out.
-2. Assign `C-011` to Driver 1 and `C-012` to Driver 2.
-3. Open an isolated Session (separate context) on each driver. Load `auth.storageState` into both.
+2. Assign `C-011` to the first session and `C-012` to the second.
+3. Open both isolated Sessions (Step 3). Load `auth.storageState` into both.
 4. Run each criterion in its own Session concurrently: `browser_snapshot` to capture the DOM, `browser_network_requests` to verify the HTTP status and response shape, assert against the oracle.
 5. Neither session writes anything. Both sessions read from the shared backend simultaneously — fine because reads don't corrupt shared state.
 6. Collect verdicts. Checkpoint both via checkpointing-qa-memory into the shared `.qa/runs/<run-id>/` directory.
@@ -173,10 +174,10 @@ Place `C-003` in `sequential-criteria`. Run it on the primary driver via driving
 
 **Do:**
 1. Eligibility: `race: true` → ELIGIBLE (race path). Proceed to Step 5.
-2. Open Session A (Driver 1) and Session B (Driver 2). Each loads the same `auth.storageState` (both are the same user hitting the same project).
+2. Open Session A and Session B (agent-browser: `--lane a` and `--lane b`; Playwright: Driver 1 and Driver 2). Each loads the same `auth.storageState` (both are the same user hitting the same project).
 3. In Session A: navigate to the governance wizard final step. Do NOT click Finalize yet.
 4. In Session B: navigate to the same wizard final step. Do NOT click Finalize yet.
-5. Both sessions are now at the trigger point. Fire both finalize clicks in the same agent turn (back-to-back tool calls without waiting for responses between them).
+5. Both sessions are now at the trigger point. Fire both finalize clicks together, as in Step 5.
 6. Collect responses: call `browser_network_requests` on both sessions. Check status codes. One session must receive 200; the other must receive 409 (or an idempotent 200 with no additional rows).
 7. Bake the result: navigate to the holdings/detail view and call verifying-backend-persistence. Assert share classes = 2, founders = 3, board members = 2 exactly. If the count is doubled (4, 6, 4) → fail, suspected layer: `service` (no idempotency guard or optimistic lock).
 8. Record both network responses as evidence. Checkpoint `C-015` via checkpointing-qa-memory with the winning session's verdict.
@@ -196,7 +197,7 @@ Place `C-003` in `sequential-criteria`. Run it on the primary driver via driving
 
 | Browser capability | Used for |
 |---|---|
-| `browser_tabs` / separate session contexts | Opening an isolated Session per fanned criterion |
+| `--lane <name>` (agent-browser) / separate contexts (Playwright) | Opening an isolated Session per fanned criterion |
 | `browser_snapshot` | Capturing DOM state as evidence in each session |
 | `browser_network_requests` | Verifying HTTP status and response shape; race-test winner/loser evidence |
 | `browser_wait_for` | Settling after mutations before reading responses |

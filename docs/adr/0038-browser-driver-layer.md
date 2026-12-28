@@ -1,0 +1,88 @@
+# ADR-0038 — One browser command in front of agent-browser and Playwright
+
+## Status
+
+Accepted (2026-12-28). Engine 0.13.0, qa-kit 0.8.0. Extends
+[ADR-0015](./0015-human-interaction-discipline.md) (the action log),
+[ADR-0017](./0017-multi-harness-portability.md) (the adapters) and
+[ADR-0027](./0027-fail-fast-record-time-and-real-driver-shapes.md) (the live gates). Verdicts,
+confidence, evidence kinds and `qa-verify` are unchanged.
+
+## Context
+
+The engine drove the browser only through the Playwright MCP tools. That tied three things to it:
+
+- **Setup.** Each harness needed the right MCP server, and Google Chrome or a browser download.
+- **Live gates.** The hooks watch MCP calls on Claude Code. Codex, Pi and opencode had none.
+- **The action log.** Check 0 needs `--save-session`, which the official Claude plugin does not set.
+
+agent-browser is a command-line browser driver. It works from any shell. Used directly it would skip
+the gates and the record, and its short snapshots hide validation errors, details and totals.
+
+## Decision
+
+**A. One command, `scripts/browser.sh <capability> '<json>'`.** It keeps the `browser_*` names and
+argument names the skills already use. For each call it picks the driver, runs `block-hook.sh`, does
+the act, prints a short result and hands the full call to `capture-hook.sh`. The hooks are the same
+files the Playwright path uses, so redaction, findings, screenshot hashes and denials exist once.
+
+**B. `browser.driver` chooses: `both` (default), `agent-browser` or `playwright`.** `both` uses
+agent-browser for everything it can do and Playwright for the rest, in the same command and on the
+same page. With `playwright` the MCP tools are called directly, as before. A project that edited its
+`drivers[]` and never set `browser.driver` stays on Playwright.
+
+**C. Pre-flight installs what is missing.** agent-browser is pinned to 0.45.1 and `@playwright/mcp` to
+0.0.88, in a folder of the kit. Existing copies are never upgraded or replaced.
+`browser.autoInstall: false` prints the commands instead.
+
+**D. The rules are enforced in the command.** Interactive-only, compact and observe snapshots are
+refused. So are `install`, `upgrade`, `doctor`, `batch`, faked responses and closing sessions of
+others. During a run on Claude Code the block-hook also refuses a raw `agent-browser` shell command.
+
+**E. Sessions belong to the run.** One session per run, plus named lanes for independent read-only
+rows and race rows. `close-run` closes only the sessions the run opened. When a session is lost, the
+command opens the page again, says the act was not done and exits 1.
+
+**F. The runtime scripts ship with every install.** `scripts/copy-runtime.sh` puts them beside the
+skills for Codex, Pi, opencode and `install.sh --copy`. Before, only the skills were copied.
+
+## Capability matrix (short form)
+
+| Capability | `both` |
+|---|---|
+| navigate, back, click, type, fill form, press key, select, hover, drag, file upload, dialogs | agent-browser |
+| snapshot, evaluate, wait, console, network list and bodies, resize, color scheme, screenshot | agent-browser |
+| tabs, close, load and save sign-in, visible window, attach to an open browser | agent-browser |
+| drop external files or data (`browser_drop`) | Playwright, attached to the agent-browser session |
+
+The full table is in `skills/driving-browser-qa/references/driver-capabilities.md`.
+
+## Consequences
+
+- Codex, Pi and opencode get live gates and a live toolstream on agent-browser, with no hook set up.
+- Check 0 works without extra setup on agent-browser: `browser.sh session-log`.
+- A navigation and the read of its load window are recorded together, so that read cannot be forgotten.
+- `browser.driver` is one more setting, and the pinned versions need care on each release.
+- The person needs Node 22 or newer for agent-browser. Without it, `playwright` still works.
+
+## Known limits, with evidence
+
+- **agent-browser cannot drop external data.** It has no command for it, and its `upload` accepts only
+  a file input. Playwright does it. Its drop event is synthetic (`isTrusted: false`), as before.
+- **A page dialog makes commands wait 30 seconds while the action log is on.** The wait is fixed inside
+  agent-browser 0.45.1. `humanInteraction.saveSession: false` removes the wait and Check 0 with it.
+- **A raw `agent-browser` command is refused only where the harness runs a shell hook.** Today that is
+  Claude Code. Elsewhere the rule is in the skill, and the act is missing from the record.
+- **The records are written by the agent's own process.** They show tampering, they do not prevent it.
+  `qa-verify` stays the authority.
+- **Not proven yet:** a full agent run on Codex, Pi or opencode. The installs are tested with a
+  stand-in for agent-browser. The accuracy run in `docs/harness-adapters.md` is still manual.
+
+## Alternatives rejected
+
+- **agent-browser's own MCP server.** Its snapshots are interactive-only by default, which hides what a
+  tester must see. Its tool names would need a second set of gates.
+- **An MCP server bundled in this plugin.** Its tools did not resolve for the plugin's agent. See
+  `docs/known-issues/bundled-mcp-tool-resolution.md`.
+- **Replacing Playwright.** Some rows need it, and projects set up for it must keep working.
+- **Letting the agent call `agent-browser` directly.** No gate would run and nothing would be recorded.

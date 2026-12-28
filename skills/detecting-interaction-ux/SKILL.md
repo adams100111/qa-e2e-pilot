@@ -46,14 +46,16 @@ Each rolls to its **own** verdict. The report shows two findings, never one conf
 verdict — a UI bug and a persistence bug are different suspected layers and different fixes,
 even when they were caught in the same drive. The interaction-UX criterion is
 `human-action`-gated (ADR-0015): its `pass` requires the act-phase workaround lint +
-before/after fingerprints, and — when `--save-session` is on — the independent toolstream
+before/after fingerprints, and — when the independent action log is on — its
 reconciliation. See `skills/driving-browser-qa/references/interaction-discipline.md`.
 
 ### Step 2 — Drive the sequence on `walking-multistep-flows`, capturing the overlay stack between act steps
 
 Use `walking-multistep-flows`'s per-step observe-round mechanics for the drive itself. Between
 every **act** step, inject `scripts/overlay-stack.js`'s `extractOverlayStack()` via
-`browser_evaluate` to capture a stack snapshot. The sequence:
+`browser_evaluate` to capture a stack snapshot. On agent-browser one call does both:
+`{"filename":"<path to overlay-stack.js>","then":"window.__overlayStack.extractOverlayStack()"}`.
+On Playwright pass the script text and that call together in `function`. The sequence:
 
 | # | Phase | Action | Capture |
 |---|---|---|---|

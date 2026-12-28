@@ -144,6 +144,18 @@ check_contains "case 3: prints 'no session log'" "$OUT3" "no session log"
 check "case 3: no toolstream.jsonl was created" "$([[ ! -f "$TS_FILE3" ]] && echo yes)" "yes"
 
 # ===========================================================================
+# 1b. The Playwright MCP writes <output-dir>/session-<time>/session.md, one folder per session.
+# ===========================================================================
+WORK1B="$(mktemp -d)"; mkdir -p "$WORK1B/.qa/runs/r" "$WORK1B/.playwright-mcp/session-1" "$WORK1B/.playwright-mcp/session-2"
+sed 's/#add/#old/' "$WORK1/.playwright-mcp/session.md" > "$WORK1B/.playwright-mcp/session-1/session.md"
+cp "$WORK1/.playwright-mcp/session.md" "$WORK1B/.playwright-mcp/session-2/session.md"
+touch -t 202001010000 "$WORK1B/.playwright-mcp/session-1/session.md"
+OUT1B="$( cd "$WORK1B" && QA_BASE=".qa/runs" bash "$PREFLIGHT" r )"
+check_contains "case 1b: a session folder's log is found" "$OUT1B" "derived"
+check_contains "case 1b: the newest one is used" "$OUT1B" "session-2/session.md"
+rm -rf "$WORK1B"
+
+# ===========================================================================
 # 4. Bad run-id -> non-zero.
 # ===========================================================================
 WORK4="$(mktemp -d)"; trap 'rm -rf "$WORK1" "$WORK2" "$WORK3" "$WORK4"' EXIT

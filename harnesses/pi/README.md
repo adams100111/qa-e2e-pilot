@@ -10,7 +10,7 @@ low-confidence passes unreviewed` and the recorded verdicts stand.
 
 - A Pi CLI/runtime with `pi-mcp-adapter` installed and configured to read a project-local
   `.pi/mcp.json`.
-- `node`/`npx` on PATH (runs `@playwright/mcp` via `npx -y`).
+- `node` 22 or newer and `npx` on PATH. They run agent-browser and `@playwright/mcp`.
 - `python3` (3.11+ recommended — `checkpoint.sh`/`preflight.sh` fall back to it when `jq` is
   absent; the accuracy-harness scorer and CI gate use it too).
 
@@ -25,15 +25,28 @@ bash harnesses/pi/install-pi.sh <path-to-your-project>
 This builds `dist/pi/` (via `scripts/build-adapter.sh pi`) and copies:
 
 - skills → `<project>/.pi/agents/skills/`
+- the runtime scripts the skills call → `<project>/.pi/agents/scripts/`, with
+  `adapters/census/`, `harness-profiles.json` and `.qa/config.json.example` beside them. A file of
+  yours with the same name is kept as `<name>.bak-qa-e2e-pilot`
 - the plugin's grounding files, `CONTEXT.md` and `docs/adr/`, → `<project>/.pi/agents/`
   (alongside the skills, not the project's own root — the persona instructs the agent to read
   these, but the reference is unanchored, so see "Manual accuracy run" below)
 - the agent manifest → `<project>/.pi/agents/qa-e2e-pilot.md`
-- the `/qa-run`, `/qa-roles`, and `/qa-resume` prompts → `<project>/.pi/prompts/`
+- the `/qa-run`, `/qa-roles`, `/qa-resume` and `/qa-dashboard` prompts → `<project>/.pi/prompts/`
 - the `mcpServers` fragment (from `harnesses/pi/mcp.snippet`) → `<project>/.pi/mcp.json`
 
 The installer never writes to `~/.pi` or any other global Pi config; the `playwright-qa` server
-is project-local, uniquely keyed, and pinned to `@playwright/mcp@0.0.79`.
+is project-local, uniquely keyed, and pinned to `@playwright/mcp@0.0.88`.
+
+## The browser
+
+The agent uses agent-browser by default (`browser.driver: "both"`), through
+`.pi/agents/scripts/browser.sh` in the shell. That command runs the live gates and writes the run's
+record itself, so Pi needs no hooks for it. The `playwright-qa` server is used when
+`browser.driver` is `playwright`. Its `--browser chromium` makes it use Playwright's own browser, so
+Google Chrome is not needed; pre-flight installs that browser when it is missing. The shell needs
+network access to the app under test, and to npm on first use. See
+[ADR-0038](../../docs/adr/0038-browser-driver-layer.md).
 
 ## Proxy by default
 
@@ -49,7 +62,7 @@ on verifying it yourself.
 
 ## VERSION-PIN note
 
-The `playwright-qa` server is pinned to `@playwright/mcp@0.0.79` — the version/session-log format
+The `playwright-qa` server is pinned to `@playwright/mcp@0.0.88` — the version/session-log format
 `parse-session-log.js` parses and the accuracy-harness scorer expects. The human-interaction gate
 (Check 0) reads session logs **only from the pinned `playwright-qa` server** — it does not scan
 other MCP servers. A coexisting user `playwright` server on `@latest` (or any other version) in

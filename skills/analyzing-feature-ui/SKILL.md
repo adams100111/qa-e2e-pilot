@@ -57,7 +57,7 @@ Review `route-inventory.json`:
 For each route in the feature scope:
 
 1. Navigate to the route (browser_navigate).
-2. Take an accessibility snapshot (browser_snapshot) — use accessibility refs for all subsequent interactions; they survive React re-renders better than CSS selectors.
+2. Take an accessibility snapshot (browser_snapshot; on agent-browser give `target`, the selector of the region, once you know the page) — use accessibility refs for all subsequent interactions; they survive React re-renders better than CSS selectors.
 3. Take a screenshot (browser_take_screenshot) for visual evidence.
 
 For each snapshot:

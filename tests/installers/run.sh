@@ -201,5 +201,62 @@ shopt -u nullglob
 pi_merge_parity_case "pi-merge parity (python3, jq masked)" "$MASKDIR_NOJQ"
 rm -rf "$MASKDIR_NOJQ"
 
+# === the runtime scripts ship beside the skills, and the browser driver works from there ===
+# Hooks fail open, so a green navigate proves little by itself: the record, a refused write and the
+# action log are checked too. No real browser: tests/browser-driver's fake stands in.
+runtime_case() { # <label> <installed root: skills/ and scripts/ live here> <project>
+  local label="$1" eng="$2" proj="$3" out rc b
+  b="$eng/skills/driving-browser-qa/../../scripts/browser.sh"
+  mkdir -p "$proj/.qa/runs/r1" "$proj/fake/bin" "$proj/fake/state"
+  echo r1 > "$proj/.qa/runs/latest"
+  echo '{"baseUrl":"http://app.test","browser":{"driver":"both"}}' > "$proj/.qa/config.json"
+  ln -s "$REPO/tests/browser-driver/fake-agent-browser.js" "$proj/fake/bin/agent-browser"
+  run_b() { (cd "$proj" && env -u CLAUDE_PLUGIN_ROOT HOME="$proj/fake" QA_BROWSER_BIN="$proj/fake/bin/agent-browser" FAKE_AB_DIR="$proj/fake/state" QA_BROWSER_SETTLE_MS=0 bash "$b" "$@" 2>&1); }
+  out="$(run_b driver)"; check "$label: browser.sh driver runs" "$?" "0"
+  check "$label: it prints the choice" "$(printf '%s' "$out" | grep -c '"driver":"both"')" "1"
+  run_b browser_navigate '{"url":"http://app.test/1"}' >/dev/null; check "$label: browser_navigate works" "$?" "0"
+  check "$label: the navigation and its load window are recorded" \
+    "$(grep -o 'agent-browser__browser_[a-z_]*' "$proj/.qa/runs/r1/toolstream.jsonl" 2>/dev/null | tr '\n' ' ')" \
+    "agent-browser__browser_navigate agent-browser__browser_network_requests "
+  run_b browser_evaluate '{"function":"() => localStorage.setItem(\"a\",\"b\")"}' >/dev/null; check "$label: the live gate refuses a write" "$?" "2"
+  run_b browser_evaluate "{\"filename\":\"$eng/skills/detecting-interaction-ux/scripts/overlay-stack.js\",\"then\":\"window.__overlayStack.extractOverlayStack()\"}" >/dev/null
+  check "$label: a shipped page script is accepted" "$?" "0"
+  check "$label: session-log prints a path" "$(run_b session-log | grep -c '"path":".qa/runs/r1/')" "1"
+  run_b close-run >/dev/null; check "$label: close-run works" "$?" "0"
+  local f miss=""
+  for f in scripts/{qa-verify,provenance,toolstream,session-preflight,profile,census,journeys,data-policy,known-defects,bug-export,render-report,qa-dashboard,classify-finding}.sh \
+           scripts/render-report.js adapters/census/generic.sh harness-profiles.json; do [ -f "$eng/$f" ] || miss="$miss $f"; done
+  check "$label: every runtime file is there" "$miss" ""
+  check "$label: build, test and CI files stay out" "$(cd "$eng/scripts" 2>/dev/null && ls -d tests build-adapter.sh run-engine-ci.sh install.sh 2>/dev/null | tr '\n' ' ')" ""
+}
+for spec in codex:.agents pi:.pi/agents opencode:.opencode; do
+  h="${spec%%:*}"; T="$(mktemp -d)"
+  bash "$REPO/harnesses/$h/install-$h.sh" "$T" >/dev/null 2>&1
+  runtime_case "$h" "$T/${spec#*:}" "$T"; rm -rf "$T"
+done
+for mode in "" --copy; do
+  T="$(mktemp -d)"; mkdir -p "$T/claude" "$T/proj"
+  CLAUDE_CONFIG_DIR="$T/claude" bash "$REPO/scripts/install.sh" $mode >/dev/null 2>&1
+  if [ -n "$mode" ]; then runtime_case "install.sh --copy" "$T/claude" "$T/proj"
+  else check "install.sh (links): the driver is found from the skill" "$(cd "$T/proj" && env -u CLAUDE_PLUGIN_ROOT bash "$T/claude/skills/driving-browser-qa/../../scripts/browser.sh" driver | grep -c '"driver"')" "1"; fi
+  rm -rf "$T"
+done
+
+PIN="$(sed -n "s/^const PLAYWRIGHT_MCP_VERSION = '\(.*\)';$/\1/p" "$REPO/scripts/browser/install.js")"
+check "every snippet pins the driver's Playwright version ($PIN)" "$(grep -lF "@playwright/mcp@$PIN\"" "$REPO"/harnesses/*/mcp.snippet | wc -l | tr -d ' ')" "3"
+check "every snippet uses Playwright's own browser" "$(grep -lE '"--browser", "chromium"' "$REPO"/harnesses/*/mcp.snippet | wc -l | tr -d ' ')" "3"
+
+# someone else's file of the same name is kept as a backup; ours is replaced without one, and
+# --uninstall removes only what was installed
+T="$(mktemp -d)"; mkdir -p "$T/scripts"; echo mine > "$T/scripts/census.sh"; echo other > "$T/scripts/other.sh"
+CLAUDE_CONFIG_DIR="$T" bash "$REPO/scripts/install.sh" --copy >/dev/null 2>&1
+check "a foreign script is backed up" "$(cat "$T/scripts/census.sh.bak-qa-e2e-pilot" 2>/dev/null)" "mine"
+CLAUDE_CONFIG_DIR="$T" bash "$REPO/scripts/install.sh" --copy >/dev/null 2>&1
+check "a second install keeps that backup" "$(cat "$T/scripts/census.sh.bak-qa-e2e-pilot" 2>/dev/null)" "mine"
+CLAUDE_CONFIG_DIR="$T" bash "$REPO/scripts/install.sh" --uninstall >/dev/null 2>&1
+check "uninstall gives the foreign script back" "$(cat "$T/scripts/census.sh" 2>/dev/null)" "mine"
+check "uninstall leaves other scripts and removes ours" "$(ls "$T/scripts" | tr '\n' ' ')" "census.sh other.sh "
+rm -rf "$T"
+
 echo "---"; echo "PASS=$PASS FAIL=$FAIL"
 [ "$FAIL" -eq 0 ]

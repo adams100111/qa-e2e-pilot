@@ -50,7 +50,7 @@ Verdict → JUnit mapping:
 
 | env | default | purpose |
 |---|---|---|
-| `QA_HARNESS` | `claude` | harness key into [`harness-profiles.json`](../harness-profiles.json)'s `agentCmd` map — selects the default agent-dispatch command for Codex/Pi/opencode instead of Claude |
+| `QA_HARNESS` | `claude` | harness key into [`harness-profiles.json`](../harness-profiles.json)'s `agentCmd` map — selects the default agent-dispatch command for Codex/Pi/opencode instead of Claude, and tells the browser setup which harness's MCP config to read |
 | `QA_PREFLIGHT_CMD` | the bundled `skills/driving-browser-qa/scripts/preflight.sh` | command to run pre-flight |
 | `QA_AGENT_CMD` | the `$QA_HARNESS` profile's `agentCmd` | command to drive the agent headless; `QA_TARGET` and `QA_CHECKLIST` are exported for a custom command to read |
 | `QA_PRINT_AGENT_CMD` | unset | set `1` to print the resolved `AGENT_CMD` and exit — no target required, useful for debugging harness wiring |
@@ -98,6 +98,25 @@ The headline `UNVERIFIED — <reason>` is written to **stderr** in both output m
 **Cost telemetry (`qa.cost`).** When the run's `run-manifest.json` carries a non-null `cost` object (written by `checkpointing-qa-memory` from `scripts/cost-summary.sh`'s output — a read-only derivation from the toolstream, never the agent's self-report), `report-to-junit.sh` emits one additional `<property name="qa.cost" value="..."/>` on the `<testsuite>`, e.g. `tool-calls=210 criteria=48 criteriaBudget=48/60 budgetWarn=true tokens=189234` (the `tokens` segment appears only when `cost.tokens` is non-null — most harnesses never fill it). Absence of `run-manifest.json` or a still-`null` `cost` field is a normal no-op: no `qa.cost` property is emitted, never a fabricated one.
 
 On Claude Code today this sits at what the project calls **assurance Tier A**: the `PostToolUse`/`PreToolUse` capture and block hooks are **best-effort and tamper-evident**, not tamper-*proof* — an agent with `Bash` access could, in principle, edit the hook scripts or the toolstream on an unhardened install. `qa-verify` is the piece that's actually authoritative: it runs out-of-agent (by the operator or CI, not by the run's own agent process) and its verdict wins on any disagreement. See [`docs/harness-adapters.md`](./harness-adapters.md#the-claude-assurance-tier) for the full tier writeup, including why the other three harness adapters (Codex/Pi/opencode) don't have live hooks yet.
+
+## The browser in CI
+
+The default driver is agent-browser. Pre-flight installs what is missing, which needs Node 22 or newer
+and access to npm, and takes some minutes on a clean machine. To do it as its own step:
+
+```bash
+bash <plugin>/scripts/browser.sh ensure     # exit 0 ready, 4 not available (the message says why)
+bash <plugin>/scripts/browser.sh driver     # prints the resolved driver
+```
+
+- The kit's copy lives in `$QA_BROWSER_HOME` (default `~/.local/share/qa-e2e-pilot/browser`). Cache it
+  between jobs. Chromium itself is in Playwright's browser cache; cache that too.
+- To forbid downloads during a run, set `browser.autoInstall: false`. Pre-flight then prints the
+  commands and stops.
+- Set `QA_HARNESS` to `codex`, `pi` or `opencode` when the job runs one of them.
+- `browser.driver: "playwright"` uses the Playwright MCP server the harness is configured with.
+- agent-browser runs write the toolstream and the action log themselves on every harness, so
+  `qa-verify` has its evidence without `--save-session`.
 
 ## Unattended runs
 
@@ -178,4 +197,4 @@ jobs:
 - `qa-verify`'s live-hook corroboration (the capture/block hooks) is Claude-only and best-effort/tamper-evident today (assurance Tier A); the other three harness adapters have no live hooks yet (Plan H3) — `qa-verify`'s deterministic checks still run everywhere, but without toolstream corroboration on non-Claude harnesses, more passes will land on the `confidence: low` degrade path (or, under `QA_VERIFY_STRICT`, the hard-fail path for high-stakes criteria).
 - **A run with no capture channel at all now fails the build**, not merely degrades. `checkpoint.sh`'s canary resolves `toolstream` from a non-empty `.qa/runs/<run-id>/toolstream.jsonl`, `driver-log` from `QA_SESSION_LOG` (when it names an existing file) or any `.playwright-mcp/*.md`, and `none` otherwise — and `none` is an `UNVERIFIED` trigger. On a project that has adopted neither the capture-hook nor `--save-session`, enable one of them (`QA_SKIP_SESSION_PREFLIGHT=0` plus a `--save-session` log is the cheapest path on a non-Claude harness) rather than reaching for `QA_SKIP_VERIFY=1`, which is itself an `UNVERIFIED` trigger.
 - CLI/artisan verification stays out of browser scope; cover those backend bugs via the API-probing path.
-- See also [extending-drivers.md](./extending-drivers.md) for swapping the browser MCP or the memory backend.
+- See also [extending-drivers.md](./extending-drivers.md) for the browser drivers and the memory backend.

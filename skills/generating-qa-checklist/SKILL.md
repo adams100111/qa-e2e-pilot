@@ -196,7 +196,7 @@ A criterion is **role-sensitive** when its outcome plausibly depends on the acti
 
 - [ ] Identify any criterion where two sessions hitting the same backend entity concurrently reveals a bug: double-create, double-finalize, simultaneous edit, optimistic-lock violation.
 - [ ] For each race criterion, document the exact race: which two sessions, which operations, what the expected behavior is (last-write-wins, 409 conflict, idempotent, etc.).
-- [ ] Tag these `race: true` — they are the ONLY criteria that may fan out across a second Driver. Everything else stays sequential (ADR 0003).
+- [ ] Tag these `race: true` — they are the ONLY criteria that may fan out across a second Session. Everything else stays sequential (ADR 0003).
 
 ---
 
@@ -209,7 +209,7 @@ Apply these tags to every criterion in the checklist:
 | (none) | Writes shared state; default | Sequential, single driver |
 | `independent: true` | Does not affect shared state | May fan out (rarely) |
 | `read-only: true` | No write to backend | May fan out (rarely) |
-| `race: true` | Deliberate concurrency test | Fan out — two drivers, same backend entity |
+| `race: true` | Deliberate concurrency test | Fan out — two sessions, same backend entity |
 | `cross-tenant: true` | Reads back as a second tenant (flat `tenant_id`, chain-length-1) | Sequential; second auth session on same driver |
 | `cross-role-fk-chain: true` | Reads back as another persona; asserts absence at a specific `owningChain` hop (general relational case) | Sequential; second auth session on same driver |
 | `role-sensitive: true` | Outcome depends on the acting persona's permissions/ownership (authz matrix marks the entity non-uniform across personas) | Runs once per persona, not once for the whole checklist — see Step 6 |

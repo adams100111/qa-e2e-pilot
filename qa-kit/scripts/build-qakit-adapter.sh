@@ -11,7 +11,7 @@
 #                           ({{SKILL_REF:<name>}}, {{ENGINE_RUN}}), so the string must not contain them, and BEFORE
 #                           {{PLUGIN_ROOT}}, so it may carry that one)
 #   {{BROWSER_TOOLS}}    -> the profile's browserTools string (literal replace)   (/qa-tracker: the Playwright browser tools by
-#                           this harness's tool names; every harness has them through the engine's Playwright MCP server)
+#                           this harness's tool names; used when the project's browser.driver is playwright; otherwise the engine's browser.sh)
 #   {{PERSONA_BODY}}     -> qa-kit/core/persona-body.md (agent manifest only)
 # Bare /qa-<step> command refs are intentionally NOT tokenized (they read fine on every harness).
 # NEVER modifies the engine. Output qa-kit/dist/<h>/ is git-ignored.
