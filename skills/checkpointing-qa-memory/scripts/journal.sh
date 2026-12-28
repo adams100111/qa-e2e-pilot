@@ -332,14 +332,17 @@ if not isinstance(ev, str) or len(ev) == 0:
   fi
 
   mkdir -p "$dir"
-  # The run begins here: note how long each Playwright session log is, so that calls made before, during
-  # another run, are never taken for this run's. checkpoint.sh says QA_JOURNAL_STARTED_LATE when it
-  # opens the journal of a run that nobody journaled from its start; a note taken that late would leave out the run's own calls.
-  if [[ -z "$child" && ! -s "$file" && "${QA_JOURNAL_STARTED_LATE:-}" != 1 ]] && command -v node >/dev/null 2>&1; then
-    local here="${BASH_SOURCE[0]%/*}"
+  # When another run than the last one goes on, mark how long each Playwright session log is, so that a
+  # call is only ever counted for the run that made it (scripts/session-log.js).
+  # checkpoint.sh sets QA_JOURNAL_STARTED_LATE when it opens the journal of a run that was under way.
+  local owner=""
+  [[ -f "${QA_BASE}/.session-owner" ]] && IFS= read -r owner < "${QA_BASE}/.session-owner"
+  if [[ -z "$child" && "$owner" != "$run_id" ]] && command -v node >/dev/null 2>&1; then
+    local here="${BASH_SOURCE[0]%/*}" late=""
     [[ "$here" == "${BASH_SOURCE[0]}" ]] && here="."
-    QA_BASE="$QA_BASE" node "${here}/../../../scripts/session-log.js" "$run_id" --note 2>/dev/null \
-      || echo "NOTE: could not note the Playwright session logs for run '${run_id}'." >&2
+    [[ "${QA_JOURNAL_STARTED_LATE:-}" == 1 ]] && late="--late"
+    QA_BASE="$QA_BASE" node "${here}/../../../scripts/session-log.js" "$run_id" --mark $late 2>/dev/null \
+      || echo "NOTE: could not mark the Playwright session logs for run '${run_id}'." >&2
   fi
 
   local now

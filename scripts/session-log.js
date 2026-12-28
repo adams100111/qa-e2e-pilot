@@ -2,24 +2,25 @@
 /*
  * session-log.js <run-id>            the Playwright session log (--save-session) that belongs to a run
  * session-log.js <run-id> --events   the calls in it that were made during the run, as toolstream events
- * session-log.js <run-id> --note     how long each log is now; journal.sh calls this when a run begins
+ * session-log.js <run-id> --mark     this run is active from now on (--late: it already was for a while)
  *
  * Used by session-preflight.sh, which derives the toolstream, and by checkpoint.sh, which says whether
  * there is a capture channel. One answer for both: when they differ, a run is called verified on a log
  * that nobody read, or unverified although it has one.
  *
  * One Playwright server writes one log for as long as it lives, over any number of runs. A call made
- * during another run proves nothing about this one, so only this run's part of a log counts: from the
- * length noted when it began up to the length noted when the next run began. A run without a note (its
- * journal was started late) gets a log only when it was written since the run began and no other run was
- * active while it was being written. When it cannot be told, nothing is accepted.
+ * during another run proves nothing about this one. So a timeline is kept in <runs>/.session-marks.ndjson:
+ * whenever another run than the last one writes to its journal, journal.sh marks how long each log is.
+ * The stretch up to the next mark belongs to the run that was marked. A run whose journal was opened late
+ * was active before its mark, so the stretch before it is of nobody, unless no other run was there at all.
+ * When it cannot be told, nothing is accepted.
  *
  * QA_SESSION_LOG names the log. Otherwise it is the newest one under .playwright-mcp/ with a call in it.
  */
 const fs = require('fs'), path = require('path');
 const { sessionToEvents } = require('../skills/driving-browser-qa/scripts/session-to-toolstream.js');
 
-const BASE = process.env.QA_BASE || '.qa/runs', NOTE = 'session-logs.json';
+const BASE = process.env.QA_BASE || '.qa/runs', MARKS = path.join(BASE, '.session-marks.ndjson'), OWNER = path.join(BASE, '.session-owner');
 const ms = (t) => { const n = Date.parse(t); return Number.isFinite(n) ? n : Infinity; };
 const file = (p) => { try { const st = fs.statSync(p); return st.isFile() ? st : null; } catch (e) { return null; } };
 const list = (d) => { try { return fs.readdirSync(d); } catch (e) { return []; } };
@@ -33,15 +34,18 @@ function logs() {
   }
   return out.filter(file);
 }
-function noted(id) {
-  const d = json(path.join(BASE, id, NOTE));
-  return d && Number.isFinite(d.at) && d.logs && typeof d.logs === 'object' ? d : null;
+function marks() {
+  let text = ''; try { text = fs.readFileSync(MARKS, 'utf8'); } catch (e) { return []; }
+  const out = [];
+  for (const l of text.split('\n')) { if (!l) continue; try { const m = JSON.parse(l); if (m && m.run && m.logs) out.push(m); else out.push({ run: null, logs: {} }); } catch (e) { out.push({ run: null, logs: {} }); } }
+  return out;
 }
-function note(id) {
-  const dir = path.join(BASE, id), out = { at: Date.now(), logs: {} };
-  for (const p of logs()) out.logs[path.resolve(p)] = file(p).size;
-  fs.mkdirSync(dir, { recursive: true });
-  try { fs.writeFileSync(path.join(dir, NOTE), JSON.stringify(out) + '\n', { flag: 'wx' }); } catch (e) { if (e.code !== 'EEXIST') throw e; }
+function mark(id, late) {
+  const m = { run: id, at: Date.now(), late, logs: {} };
+  for (const p of logs()) m.logs[path.resolve(p)] = file(p).size;
+  fs.mkdirSync(BASE, { recursive: true });
+  fs.appendFileSync(MARKS, JSON.stringify(m) + '\n');
+  fs.writeFileSync(OWNER, id + '\n');            // journal.sh reads this, and calls here only on a change
 }
 
 // The earliest trace of the run: its manifest, its first journal line or its oldest file.
@@ -53,19 +57,32 @@ function began(id) {
   try { return fs.statSync(dir).mtimeMs; } catch (e) { return t; } // nothing in it yet
 }
 
-// The part of a log that was written during the run, or null when that cannot be told.
+// What was written to a log while the run was active, or null when that cannot be told.
 function part(id, p, explicit) {
-  const mine = noted(id), full = path.resolve(p), st = file(p), others = list(BASE).filter((n) => n !== id);
-  let from = 0, to = st.size;
-  if (mine) {
-    from = mine.logs[full] || 0;
-    if (from > st.size) return null;              // not the file that was noted
-    for (const n of others) { const o = noted(n); if (o && o.at > mine.at && Number.isFinite(o.logs[full])) to = Math.min(to, o.logs[full]); }
-  } else if (!explicit) {
-    if (st.mtimeMs < began(id) - 1000) return null; // some file systems keep whole seconds only
-    if (others.some((n) => times(path.join(BASE, n)).some((t) => t >= (st.birthtimeMs || 0)))) return null;
+  const full = path.resolve(p), st = file(p), all = marks(), first = all.findIndex((m) => m.run === id);
+  const managed = full.startsWith(path.resolve('.playwright-mcp') + path.sep);
+  // Length at a mark: a log that was not there yet had none. For a log elsewhere only its age can tell.
+  const at = (m) => (Number.isFinite(m.logs[full]) ? m.logs[full] : managed || m.at < (st.birthtimeMs || 0) ? 0 : NaN);
+  let out = '';
+  if (first < 0 || (first === 0 && all[0].late)) {
+    // Nothing says when it began to use the log: take it whole, or up to the next run, if it was alone.
+    if (!explicit) {
+      if (st.mtimeMs < began(id) - 1000) return null; // some file systems keep whole seconds only
+      if (list(BASE).some((n) => n !== id && !all.some((m) => m.run === n) && times(path.join(BASE, n)).some((t) => t >= (st.birthtimeMs || 0)))) return null;
+    }
+    if (first < 0) return all.length ? null : fs.readFileSync(p, 'utf8');
   }
-  return to > from ? fs.readFileSync(p).subarray(from, to).toString('utf8') : '';
+  const bytes = fs.readFileSync(p);
+  for (let i = 0; i < all.length; i++) {
+    if (all[i].run !== id) continue;
+    let next = i + 1; while (next < all.length && all[next].run === id) next++;
+    const from = i === 0 && all[0].late ? 0 : at(all[i]), to = next < all.length ? at(all[next]) : bytes.length;
+    const lost = next < all.length && (all[next].late || !all[next].run); // the next one was here already
+    if (!(from <= to && to <= bytes.length)) return null; // not the file that was marked
+    if (!lost) out += bytes.subarray(from, to).toString('utf8') + '\n';
+    i = next - 1;
+  }
+  return out;
 }
 function resolve(id) {
   const named = process.env.QA_SESSION_LOG;
@@ -78,8 +95,8 @@ function resolve(id) {
 }
 
 const [id, mode] = process.argv.slice(2);
-if (!id) { process.stderr.write('usage: session-log.js <run-id> [--events|--note]\n'); process.exit(2); }
-if (mode === '--note') note(id);
+if (!id) { process.stderr.write('usage: session-log.js <run-id> [--events|--mark [--late]]\n'); process.exit(2); }
+if (mode === '--mark') mark(id, process.argv[4] === '--late');
 else {
   const r = resolve(id);
   if (r) process.stdout.write(mode === '--events' ? r.events.map((e) => JSON.stringify(e) + '\n').join('') : r.path + '\n');

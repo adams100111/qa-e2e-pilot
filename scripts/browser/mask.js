@@ -42,6 +42,21 @@ function maskBody(body) {
 // A shell command that calls browser.sh: take out what is typed into the page and the secrets handed
 // over beside it, and keep the rest of the command as it was.
 const SHELL_VALUE = String.raw`('(?:[^']|'\\'')*'|"(?:[^"\\]|\\[\s\S])*"|[^\s;&|]+)`;
+// The index after a double-quoted string, or after a $( ) in one, which has quotes of its own.
+function afterDouble(s, i) {
+  while (i < s.length && s[i] !== '"') i = s[i] === '\\' ? i + 2 : s[i] === '$' && s[i + 1] === '(' ? afterParen(s, i + 2) : i + 1;
+  return i + 1;
+}
+function afterParen(s, i) {
+  for (let open = 1; i < s.length;) {
+    const c = s[i];
+    if (c === '\\') i += 2;
+    else if (c === "'") { const e = s.indexOf("'", i + 1); i = e < 0 ? s.length : e + 1; }
+    else if (c === '"') i = afterDouble(s, i + 1);
+    else { i++; if (c === '(') open++; else if (c === ')' && !--open) break; }
+  }
+  return i;
+}
 // Where the quoted parts of a shell command end. 'it'\''s' and "a"'b' are one part. A heredoc body is
 // not shell text, so quotes in it mean nothing here.
 function quotedParts(s) {
@@ -63,7 +78,7 @@ function quotedParts(s) {
     const start = i;
     for (;;) {
       const q = s[i++];
-      if (q === "'") { const e = s.indexOf("'", i); i = e < 0 ? s.length : e + 1; } else { while (i < s.length && s[i] !== '"') i += s[i] === '\\' ? 2 : 1; i++; }
+      if (q === "'") { const e = s.indexOf("'", i); i = e < 0 ? s.length : e + 1; } else i = afterDouble(s, i);
       while (s[i] === '\\' && i + 1 < s.length) i += 2;
       if (s[i] !== "'" && s[i] !== '"') break;
     }
@@ -72,25 +87,32 @@ function quotedParts(s) {
   return parts;
 }
 
-const object = (text) => { try { const v = JSON.parse(text); return !!v && typeof v === 'object'; } catch (e) { return false; } };
+const KNOWN = new Set(['target', 'element', 'startTarget', 'endTarget', 'startElement', 'endElement', 'ref', 'selector', 'fields', 'name', 'type', 'url', 'key', 'text', 'textEnv', 'value', 'valueEnv', 'values', 'promptText', 'accept', 'paths', 'width', 'height', 'function', 'submit', 'slowly', 'time', 'textGone', 'button', 'doubleClick', 'modifiers', 'filename', 'fullPage', 'level', 'action', 'index']);
+// A call's own JSON: every key is one that a browser capability has, so its typed values can be found.
+const object = (text) => {
+  const ok = (v) => !v || typeof v !== 'object' || (Array.isArray(v) ? v.every(ok) : Object.keys(v).every((k) => KNOWN.has(k) && ok(v[k])));
+  try { const v = JSON.parse(text); return !!v && typeof v === 'object' && ok(v); } catch (e) { return false; }
+};
 const unquoted = (w) => (/^'[^']*'$/.test(w) ? w.slice(1, -1) : /^"(?:[^"\\]|\\[\s\S])*"$/.test(w) ? w.slice(1, -1).replace(/\\(["\\$`])/g, '$1') : w);
 
 // `… | browser.sh <verb> -`: whatever builds the input can hold the typed text in any form (a printf
 // argument, a jq program), so every literal there goes. Kept: command names, flags, "$names", printf
 // formats, cat's files, and JSON objects, whose typed values maskCommand takes out itself.
 function maskFeeds(s, vars) {
-  const calls = [...s.matchAll(/browser\.sh\b[^\n;|&]{0,200}?\s-(?=[\s;|&<)]|$)/g)];
+  // the verb, so that `bash "$BR" browser_type -` counts too, with its input piped in or built by $( )
+  const calls = [...s.matchAll(/\bbrowser_[a-z_]{1,40}["']?(?:\s|\\\n){1,20}(?:--(?:lane|state|out)(?:\s|\\\n){1,20}[^\s;|&]{1,200}(?:\s|\\\n){1,20}){0,3}(?:-(?=[\s;|&<)]|$)|(?="?\$\())/g)];
   if (!calls.length) return s;
+  if (calls.length > 200) return '<withheld: too many browser calls in one command>';
   const parts = quotedParts(s), endAt = new Map(parts), startAt = new Map(parts.map(([a, b]) => [b, a]));
   const breaks = (i) => ((s[i] === ';' || (s[i] === '&' && s[i - 1] !== '>' && s[i + 1] !== '>') || (s[i] === '\n' && !/\|[ \t]*$/.test(s.slice(Math.max(0, i - 20), i)))) && s[i - 1] !== '\\');
   const edits = [];
-  let covered = s.length;
+  let covered = s.length, later = s.length;   // where the last handled pipeline and the last handled call start
   for (const c of calls.reverse()) {
-    if (c.index >= covered) continue;
+    const known = c.index >= covered;           // its pipeline was handled with a later call's
     // back to where this pipeline starts, taking a { group } or ( group ) in it as a whole
     let from = c.index, depth = 0;
     const holder = parts.find(([a, b]) => a < c.index && c.index < b); if (holder) from = holder[0];
-    while (from > 0) {
+    while (!known && from > 0) {
       const i = from - 1;
       if (startAt.has(from)) { from = startAt.get(from); continue; }
       if (s[i] === ')' || s[i] === '}') depth++;
@@ -98,23 +120,26 @@ function maskFeeds(s, vars) {
       from = i;
     }
     const feed = [];                              // [from, to, only what is quoted or a here-string]
-    if (/\|\s*(?:\w+=\S*\s+|(?:command|exec|env|bash|sh)\s+)*["']?[^\s|]*$/.test(s.slice(Math.max(from, c.index - 400), c.index))) feed.push([from, c.index, false]);
+    let bar = c.index - 1; while (!known && bar >= from && s[bar] !== '|') bar--;
+    if (!known && bar >= from) feed.push([from, bar, false]);
     let to = c.index + c[0].length; const tail = to;
-    while (to < s.length && !breaks(to) && s[to] !== '|') to = endAt.has(to) ? endAt.get(to) : to + 1;
+    for (let open = 0; to < later && (open || (!breaks(to) && s[to] !== '|')); to = endAt.has(to) ? endAt.get(to) : to + 1) {
+      if (s[to] === '(') open++; else if (s[to] === ')' && --open < 0) break;
+    }
     feed.push([tail, to, true]);
-    covered = from;
+    later = c.index; if (!known) covered = from;
     for (const [a, b, after] of feed) {
-      let first = true, cat = false, here = false;
+      let first = true, cat = false, here = false, open = 0;
       for (let i = a; i < b;) {
-        if (!endAt.has(i) && /[\s|;&(){}<>]/.test(s[i])) { if (/[|;&({\n]/.test(s[i])) first = true; if (s.startsWith('<<<', i)) here = true; i++; continue; }
+        if (!endAt.has(i) && /[\s|;&(){}<>]/.test(s[i])) { if (/[|;&({\n]/.test(s[i])) first = true; if (s[i] === '(') open++; else if (s[i] === ')') open--; if (s.startsWith('<<<', i)) here = true; i++; continue; }
         const w0 = i; let quotes = false;
         while (i < b && (endAt.has(i) || !/[\s|;&(){}<>]/.test(s[i]))) { if (endAt.has(i)) { quotes = true; i = endAt.get(i); } else i += s[i] === '\\' ? 2 : 1; }
         const w = s.slice(w0, Math.min(i, b)), name = first && !quotes; let keep = 0;
         for (const v of w.matchAll(/\$\{?(\w+)/g)) vars.add(v[1]);
-        if (name && !/^\w+=/.test(w)) { first = false; cat = w === 'cat'; continue; }
+        if (name && (!after || open) && !/^\w+=/.test(w)) { first = false; cat = w === 'cat'; continue; }
         const eq = /^(?:-[\w-]*|\w+)=/.exec(w); if (eq) keep = eq[0].length; else first = false;
         const v = w.slice(keep);
-        if (!v || (after && !quotes && !here) || cat || /^"?\$\{?\w+\}?"?$/.test(v) || /^['"]?(?:%s|\\n)+['"]?$/.test(v) || (!keep && /^-[\w-]*$/.test(v)) || object(unquoted(v))) { here = false; continue; }
+        if (!v || (after && !quotes && !here && !open) || cat || /^"?\$\{?\w+\}?"?$/.test(v) || /^['"]?(?:%s|\\n)+['"]?$/.test(v) || (!keep && /^-[\w-]*$/.test(v)) || object(unquoted(v))) { here = false; continue; }
         here = false; edits.push([w0 + keep, w0 + w.length]);
       }
     }
