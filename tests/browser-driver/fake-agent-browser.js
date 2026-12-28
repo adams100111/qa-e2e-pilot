@@ -9,7 +9,7 @@ const VAL = new Set(['--session', '--state', '--capture', '--cdp', '--color-sche
 for (; i < argv.length && argv[i].startsWith('--'); i++) { if (VAL.has(argv[i])) { glob[argv[i]] = argv[i + 1]; i++; } else glob[argv[i]] = true; }
 const [cmd, ...rest] = argv.slice(i);
 let stdin = ''; if (rest.includes('--stdin') || cmd === 'batch') stdin = fs.readFileSync(0, 'utf8');
-fs.appendFileSync(F('calls.ndjson'), JSON.stringify({ argv, cmd, rest, glob, stdin, idle: process.env.AGENT_BROWSER_IDLE_TIMEOUT_MS || null, observe: process.env.AGENT_BROWSER_OBSERVE || null }) + '\n');
+fs.appendFileSync(F('calls.ndjson'), JSON.stringify({ argv, cmd, rest, glob, stdin, idle: process.env.AGENT_BROWSER_IDLE_TIMEOUT_MS || null, observe: process.env.AGENT_BROWSER_OBSERVE || null, cdp: process.env.AGENT_BROWSER_CDP || null, config: process.env.AGENT_BROWSER_CONFIG ? fs.readFileSync(process.env.AGENT_BROWSER_CONFIG, 'utf8').trim() : null }) + '\n');
 const S = rd('sessions.json', {}), name = glob['--session'];
 const save = () => { // merge under a lock: real daemons are separate processes, so lanes must not clash here
   for (;;) { try { fs.mkdirSync(F('lk')); break; } catch (e) { /* busy */ } }

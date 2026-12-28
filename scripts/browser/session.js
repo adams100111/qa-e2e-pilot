@@ -60,7 +60,12 @@ class Session {
     const env = Object.assign({}, process.env, this.extraEnv);
     // Settings from the caller's shell must not change what a run sees: these would hide page text,
     // cut output, or load another sign-in.
-    for (const k of ['SESSION', 'OBSERVE', 'STATE', 'RESTORE', 'SESSION_NAME', 'CAPTURE', 'MAX_OUTPUT', 'CONTENT_BOUNDARIES', 'NO_AUTO_DIALOG', 'JSON', 'ANNOTATE', 'INIT_SCRIPTS', 'ACTION_POLICY', 'AUTO_CONNECT', 'PROFILE']) delete env['AGENT_BROWSER_' + k];
+    for (const k of ['SESSION', 'OBSERVE', 'STATE', 'RESTORE', 'SESSION_NAME', 'CAPTURE', 'MAX_OUTPUT', 'CONTENT_BOUNDARIES', 'NO_AUTO_DIALOG', 'JSON', 'ANNOTATE', 'INIT_SCRIPTS', 'ACTION_POLICY', 'AUTO_CONNECT', 'PROFILE', 'CDP', 'PROVIDER', 'ALLOWED_DOMAINS', 'CONFIRM_ACTIONS', 'HEADED', 'PIN_TAB', 'ENGINE', 'EXTENSIONS', 'NAMESPACE']) delete env['AGENT_BROWSER_' + k];
+    // A person's own agent-browser config can attach to their Chrome or change what a run sees. An empty
+    // config replaces it (0.45.1 refuses an empty file or path, so it holds {}).
+    const conf = path.resolve(this.dir, '.agent-browser-config.json');
+    if (!fs.existsSync(conf)) { fs.mkdirSync(path.dirname(conf), { recursive: true }); fs.writeFileSync(conf, '{}\n'); }
+    env.AGENT_BROWSER_CONFIG = conf;
     // A run can pause for a long time between two acts (a person answers, a verifier runs).
     env.AGENT_BROWSER_IDLE_TIMEOUT_MS = process.env.QA_BROWSER_IDLE_MS || '7200000';
     return env;

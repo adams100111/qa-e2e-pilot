@@ -41,6 +41,9 @@ check "event has a canonical name" "$(TS | head -1 | jq -r .tool)" "agent-browse
 check "event keeps the url" "$(TS | head -1 | jq -r .args.url)" "http://app.test/x"
 check "own idle timeout, not the launcher's" "$(calls 'select(.cmd=="open").idle' | head -1)" "7200000"
 AGENT_BROWSER_OBSERVE=1 b browser_snapshot '{"target":"#f"}' >/dev/null
+AGENT_BROWSER_CDP=9222 AGENT_BROWSER_CONFIG=/x/mine.json b browser_snapshot '{"target":"#f"}' >/dev/null
+check "a personal connection setting is not passed on" "$(calls 'select(.cdp!=null).cmd')" ""
+check "a personal config file is replaced by an empty one" "$(calls .config | sort -u)" "{}"
 check "AGENT_BROWSER_OBSERVE is not passed on" "$(calls 'select(.observe!=null).cmd')" ""
 
 # --- load window: every navigation records its own read ------------------------
