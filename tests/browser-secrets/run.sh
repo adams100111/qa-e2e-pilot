@@ -56,6 +56,9 @@ for when in never before after; do
   [[ $when != after ]] || learn 48291377
   check "[$E] number, learned $when: still bound" "$(prov C1 bake)" "bound"; not_contains "[$E] number, learned $when: no forgery" "$(overrides)" "UNBOUND"
 done; not_contains "[$E] the number is gone" "$(all)" "48291377"
+# a number with a sign or decimals around the value
+for n in -4829 4829.50; do for when in before after; do fresh; [[ $when != before ]] || learn 4829; shell_call get "{\"a\":$n,\"b\":\"x $n y\"}"; ev C1 bake --read-back "{\"a\":$n}" --multiplicity 1 >/dev/null; [[ $when != after ]] || learn 4829
+  check "[$E] $n, learned $when: still bound" "$(prov C1 bake)" "bound"; not_contains "[$E] $n, learned $when: masked" "$(jq -c .readBack "$R/evidence/C1/bake-read-back.json")" "4829"; done; done
 # sign-in names by pattern and in another case
 for name in ali@glob.test sara@shop.test; do fresh '{"browser":{"driver":"both"},"personas":[{"id":"u","expectedSubjects":["*@glob.test","Sara@Shop.test"]}]}'
   learn "$name"; ev C1 identity --persona u --method whoami --subject "$name" >/dev/null; learn again-1; contains "[$E] $name stays the identity" "$(jq -r .capturedSubject "$R/evidence/u/identity.json")" "$name"
@@ -74,6 +77,11 @@ for when in never before after; do
   OUT="$(cp_ C1 pass --confidence high --kinds bake,human-action --evidence-refs evidence/C1/bake-read-back.json)"; check "[$E] data policy, learned $when: refused" "$?" 1
   contains "[$E] data policy, learned $when: says which rule" "$OUT" "email-domain="; contains "[$E] data policy, learned $when: and the other" "$OUT" "forbidden-marker="
 done
+TR='--session-calls [{"class":"human-path","mutating":true,"code":"type"}] --fingerprint-before 0 --fingerprint-after 1'
+ev C1 action-trace --steps "$(jq -c .steps "$R/evidence/C1/action-trace.json")" $TR >/dev/null; OUT="$(cp_ C1 pass --confidence high --kinds bake,human-action --evidence-refs evidence/C1/bake-read-back.json)"; check "[$E] recording the masked trace again does not make it clean" "$?" 1; contains "[$E] and it says what is needed" "$OUT" "real value"
+learn 48291377; ev C1 action-trace --steps '[{"tool":"browser_type","target":"#n","text":"48291377"}]' $TR >/dev/null; check "[$E] a real number is checked" "$(jq -c .dataPolicy "$R/evidence/C1/action-trace.json")" "[]"
+ev C1 action-trace --steps "$(jq -c .steps "$R/evidence/C1/action-trace.json")" $TR >/dev/null; check "[$E] its mask is not" "$(jq -c .dataPolicy "$R/evidence/C1/action-trace.json")" '["unchecked"]'
+ev C1 action-trace --steps '[{"tool":"browser_type","target":"#n","text":"Qa Person mona@evil.com"}]' $TR >/dev/null
 jq -c 'del(.dataPolicy)' "$R/evidence/C1/action-trace.json" > "$WORK/t" && mv "$WORK/t" "$R/evidence/C1/action-trace.json"; OUT="$(cp_ C1 pass --confidence high --kinds bake,human-action --evidence-refs evidence/C1/bake-read-back.json)"; contains "[$E] a masked value that was never checked is not clean" "$OUT" "could not be checked"
 ( cd "$WORK/p" && bash "$JE/journal.sh" append r1 '{"event":"criterion_verdict","criterionId":"C1","scenarioId":"C1","verdict":"pass","confidence":"high","kinds":["bake","human-action"],"evidenceRefs":["evidence/C1/bake-read-back.json"]}' && bash "$JE/fold.sh" r1 >/dev/null )
 contains "[$E] qa-verify says the same" "$(overrides)$(cat "$R/verification.json")" "data-policy-violation"

@@ -96,7 +96,8 @@ The full table is in `skills/driving-browser-qa/references/driver-capabilities.m
   fingerprints live outside the project, readable by this user only: someone who has them could still
   guess a short secret such as a PIN. Limits: a value that a command holds in pieces is not recognised;
   values under 4 characters are masked in shell commands and their output only; the mask shows how long
-  the value is; screenshots are not changed.
+  the value is, and that of a number looks like a number; a sign-in name that the config does not expect
+  is masked in `identity.json` too, so that identity counts as unverified; screenshots are not changed.
 - **Not proven yet:** a full agent run on Codex, Pi or opencode. The installs are tested with a
   stand-in for agent-browser. The accuracy run in `docs/harness-adapters.md` is still manual.
 

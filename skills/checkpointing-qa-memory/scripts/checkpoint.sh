@@ -1394,6 +1394,11 @@ cmd_policy_rules() {
   [[ -f "${dp_dir}/../../../scripts/data-policy.sh" ]] || return 0
   text="$(typed_values_text "$trace")"
   [[ -n "$text" ]] || { echo '[]'; return 0; }
+  # A mask in the steps says nothing about the value behind it.
+  if [[ -f "$(run_dir "$run_id")/.browser-secrets" ]] \
+    && [[ "$(printf '%s' "$text" | node "${dp_dir}/../../../scripts/browser/secrets.js" masked "$(run_dir "$run_id")")" != "no" ]]; then
+    echo '["unchecked"]'; return 0
+  fi
   rc=0
   out="$(DP_SH_PATH="${dp_dir}/../../../scripts/data-policy.sh" dp_check_text "$(run_dir "$run_id")/effective-config.json" "$text")" || rc=$?
   [[ "$rc" -eq 0 || "$rc" -eq 1 ]] || { echo '["unchecked"]'; return 0; }
@@ -1442,7 +1447,7 @@ gate_data_policy() {
   rc=$?
   [[ "$rc" -eq 0 && -z "$earlier" ]] && return 0
   if [[ "$rc" -gt 1 || "$earlier" == *unchecked* ]]; then
-    echo "DATA POLICY GATE: ${crit_id} typed data could not be checked against dataPolicy (data-policy.sh exit ${rc}; check effective-config.json, and record the action trace again when a typed value in it is masked)" >&2
+    echo "DATA POLICY GATE: ${crit_id} typed data could not be checked against dataPolicy (data-policy.sh exit ${rc}; check effective-config.json; if a typed value in the action trace is masked, record the trace again with the real value, which is then checked and masked)" >&2
     return 1
   fi
 

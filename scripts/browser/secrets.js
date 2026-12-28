@@ -28,6 +28,7 @@
  *   secrets.js args   <run-dir> <arg>...                       prints record-evidence.sh's options, NUL-ended
  *   secrets.js append <run-dir> <file> toolstream|record       stdin: one line; scrubs and appends it
  *   secrets.js settle <run-dir>                                cleans what the run has recorded so far
+ *   secrets.js masked <run-dir>                                stdin: text; says yes when it holds a mask, else no
  * EXIT 0 done · 1 the fingerprints are missing or cannot be written; nothing was printed or appended
  */
 const fs = require('fs'), os = require('os'), path = require('path'), crypto = require('crypto');
@@ -168,8 +169,16 @@ function scrubText(st, s, where, json) {
   }
   return out + s.slice(at);
 }
-function scrubNumber(st, s, where) {
-  const hits = find(st, s, where); return hits.length ? fit(hits[0][2].mask, s.length, '9') : s;
+function scrubNumber(st, s, where) { // only the value itself: the sign and further decimals stay, as in text
+  const out = scrubText(st, s, where);
+  return out === s || /^-?(0|[1-9]\d*)(\.\d+)?([eE][-+]?\d+)?$/.test(out) ? out : s.replace(/\d/g, '9');
+}
+// Does this text hold the mask of a value of this run? A mask of digits is known only from the list.
+function hasMask(runDir, text) {
+  if (/\*[*#~^=+!:]{3,}/.test(text)) return true;
+  const st = open(runDir); if (!st) return false;
+  for (const m of new Set(st.items.map((i) => i.mask))) if (m.length >= 4) for (let i = -1; (i = text.indexOf(m, i + 1)) >= 0;) if (whole(text, i, i + m.length)) return true;
+  return false;
 }
 
 // The strings and numbers of a JSON source text: [from, to, path, isNumber].
@@ -270,6 +279,7 @@ if (require.main === module) {
     else if (mode === 'args') process.stdout.write(scrubArgs(runDir, rest).map((a) => a + '\0').join(''));
     else if (mode === 'append') append(runDir, rest[0], stdin(), rest[1]);
     else if (mode === 'settle') settle(runDir);
-    else { process.stderr.write('usage: secrets.js learn|scrub|args|append|settle <run-dir> ...\n'); process.exitCode = 2; }
+    else if (mode === 'masked') process.stdout.write(hasMask(runDir, stdin()) ? 'yes' : 'no');
+    else { process.stderr.write('usage: secrets.js learn|scrub|args|append|settle|masked <run-dir> ...\n'); process.exitCode = 2; }
   } catch (e) { process.stderr.write('secrets: ' + e.message + '\n'); process.exitCode = 1; }
 }
