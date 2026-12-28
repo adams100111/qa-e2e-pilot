@@ -32,7 +32,9 @@ same page. With `playwright` the MCP tools are called directly, as before. A pro
 `drivers[]` and never set `browser.driver` stays on Playwright.
 
 **C. Pre-flight installs what is missing.** agent-browser is pinned to 0.45.1 and `@playwright/mcp` to
-0.0.88, in a folder of the kit. Existing copies are never upgraded or replaced.
+0.0.88, in a folder of the kit. Copies the kit did not install are never upgraded or replaced; its own
+copy is replaced only by a new one that works. Browsers of other projects in Playwright's shared cache
+are kept (`PLAYWRIGHT_SKIP_BROWSER_GC=1`).
 `browser.autoInstall: false` prints the commands instead.
 
 **D. The rules are enforced in the command.** Interactive-only, compact and observe snapshots are

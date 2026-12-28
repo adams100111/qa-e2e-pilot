@@ -16,6 +16,8 @@
 // Rules:
 //   - installs only what is missing; never upgrades, replaces or edits a copy it did not install;
 //   - writes and deletes only in a directory it created or found empty (KIT_MARKER);
+//   - a new kit copy is built beside the old one and replaces it only when it works;
+//   - never deletes browsers from Playwright's cache, which other projects use too;
 //   - never runs `agent-browser install`, `upgrade` or `doctor --fix`;
 //   - Playwright as fallback is not installed up front, only on need "playwright-fallback";
 //   - with cfg.source "edited-drivers" (a project set up for Playwright before browser.driver
@@ -36,7 +38,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { spawnSync } = require('child_process');
-const { startedAt, isSameProcess, isSameGroup } = require('./processes.js');
+const { startedAt, isSameProcess, isSameGroup, holderOf } = require('./processes.js');
 
 const AGENT_BROWSER_VERSION = '0.45.1';
 const PLAYWRIGHT_MCP_VERSION = '0.0.88';
@@ -66,6 +68,13 @@ function kitDir(env) {
 
 const KIT_MARKER = '.qa-e2e-pilot-kit';
 
+// Each package has its own directory in the kit, so that one can be replaced without the other.
+const AGENT_BROWSER_DIR = 'agent-browser';
+const PLAYWRIGHT_MCP_DIR = 'playwright-mcp';
+// In a package directory: npm finished there. Without it, npm may have been killed halfway, and
+// such a copy can still start and print its version.
+const INSTALLED = '.installed';
+
 function lstat(file) {
   try {
     return fs.lstatSync(file);
@@ -78,12 +87,16 @@ function lstat(file) {
 // Null when the kit may read, install and delete here; else the reason it may not.
 function kitDirProblem(env) {
   const dir = kitDir(env);
-  const marker = lstat(path.join(dir, KIT_MARKER));
-  if (!marker || !marker.isFile()) {
-    return listDir(dir).length === 0 ? null
+  const isMarked = () => {
+    const marker = lstat(path.join(dir, KIT_MARKER));
+    return marker !== null && marker.isFile();
+  };
+  // Looked at again after listing: another first run may have marked and filled it in between.
+  if (!isMarked()) {
+    return listDir(dir).length === 0 || isMarked() ? null
       : `${dir} has files that this kit did not put there, so nothing was changed. Set QA_BROWSER_HOME to a new or empty directory.`;
   }
-  for (const name of ['node_modules', 'node_modules/@agent-browser', 'node_modules/@playwright']) {
+  for (const name of [AGENT_BROWSER_DIR, PLAYWRIGHT_MCP_DIR]) {
     const entry = lstat(path.join(dir, name));
     if (entry && entry.isSymbolicLink()) {
       return `${path.join(dir, name)} is a symbolic link, so nothing was changed. Remove the link, or set QA_BROWSER_HOME to another directory.`;
@@ -178,13 +191,13 @@ function commandLine(argv) {
 const STEP_TIMED_OUT = 124; // from run-step.js
 
 // Runs argv[0] from env.PATH. Returns { ok, stdout, error }; error is a short readable text.
-// With `holderFile` it is an install step, run through run-step.js.
-function run(argv, env, { timeout, cwd, holderFile } = {}) {
+// With `lock` ({ dir, token }) it is an install step, run through run-step.js.
+function run(argv, env, { timeout, cwd, lock } = {}) {
   const file = path.isAbsolute(argv[0]) ? argv[0] : which(argv[0], env);
   if (!file) return { ok: false, stdout: '', error: `${argv[0]} is not on PATH` };
-  const [command, args, limit] = holderFile
+  const [command, args, limit] = lock
     // run-step.js applies the timeout; the longer one here only covers run-step.js itself.
-    ? [process.execPath, [path.join(__dirname, 'run-step.js'), holderFile, String(timeout), file, ...argv.slice(1)], timeout + 20 * 1000]
+    ? [process.execPath, [path.join(__dirname, 'run-step.js'), lock.dir, lock.token, String(timeout), file, ...argv.slice(1)], timeout + 20 * 1000]
     : [file, argv.slice(1), timeout];
   const res = spawnSync(command, args, {
     env, cwd, timeout: limit, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 32 * 1024 * 1024,
@@ -194,7 +207,7 @@ function run(argv, env, { timeout, cwd, holderFile } = {}) {
   const output = (res.stderr || '').trim() || stdout.trim();
   const tail = output.split('\n').slice(-15).join('\n');
   let reason = `exit code ${res.status}`;
-  const timedOut = (res.error && res.error.code === 'ETIMEDOUT') || (holderFile && res.status === STEP_TIMED_OUT);
+  const timedOut = (res.error && res.error.code === 'ETIMEDOUT') || (lock && res.status === STEP_TIMED_OUT);
   if (timedOut || res.error) reason = timedOut ? `timed out after ${Math.round(timeout / 1000)} s` : res.error.message;
   else if (res.signal) reason = `stopped by ${res.signal}`;
   return { ok: false, stdout, error: tail ? `${reason}\n${tail}` : reason };
@@ -315,9 +328,9 @@ function hostLibc() {
 
 // The native binary comes from an optional dependency, @agent-browser/cli-<platform>, so the
 // package works without its install script. Some npm versions install both Linux libc variants.
-function kitAgentBrowser(env) {
-  if (!isKitDir(env)) return null;
-  const scope = path.join(kitDir(env), 'node_modules', '@agent-browser');
+function kitAgentBrowser(env, dir = path.join(kitDir(env), AGENT_BROWSER_DIR)) {
+  if (!isKitDir(env) || !fs.existsSync(path.join(dir, INSTALLED))) return null;
+  const scope = path.join(dir, 'node_modules', '@agent-browser');
   const prefix = `cli-${process.platform}-`;
   const file = process.platform === 'win32' ? 'agent-browser.exe' : 'agent-browser';
   let binaries = listDir(scope)
@@ -346,16 +359,9 @@ function kitAgentBrowser(env) {
   return binary;
 }
 
-function kitAgentBrowserWorks(env) {
-  const binary = kitAgentBrowser(env);
+function kitAgentBrowserWorks(env, dir) {
+  const binary = kitAgentBrowser(env, dir);
   return binary !== null && isAtLeast(versionOf(binary, env), AGENT_BROWSER_VERSION);
-}
-
-// npm calls a package "up to date" when its directory is there, even if its files are empty or
-// cut short, so a damaged or outdated kit copy must go before npm installs it again. Only ever
-// the kit's own packages, and only while holding the install lock.
-function removeKitPackages(env, names) {
-  for (const name of names) fs.rmSync(path.join(kitDir(env), 'node_modules', name), { recursive: true, force: true });
 }
 
 // What ensure() learned about a copy the kit does not own: "own" (works by itself), "sandbox"
@@ -440,9 +446,10 @@ function startsBrowser(file, extra, env) {
   const configFile = path.join(scratch, 'config.json');
   fs.writeFileSync(configFile, '{}');
   Object.assign(childEnv, {
-    AGENT_BROWSER_CONFIG: configFile, AGENT_BROWSER_NAMESPACE: 'qa-e2e-pilot-check', AGENT_BROWSER_IDLE_TIMEOUT_MS: '30000',
+    AGENT_BROWSER_CONFIG: configFile, AGENT_BROWSER_NAMESPACE: 'qa-check', AGENT_BROWSER_IDLE_TIMEOUT_MS: '30000',
   });
-  const session = `qa-check-${process.pid}-${Date.now().toString(36)}`;
+  // Short: the names and the home directory share a socket path of at most 103 bytes.
+  const session = `${process.pid.toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
   const opened = run([file, '--session', session, 'open', 'about:blank'], childEnv, { timeout: CHECK_TIMEOUT });
   run([file, '--session', session, 'close'], childEnv, { timeout: 15 * 1000 });
   fs.rmSync(scratch, { recursive: true, force: true });
@@ -473,22 +480,33 @@ function liveHolder(holder, maxAge) {
   return null;
 }
 
-// Runs task(holderFile) while holding <kit>/.install.lock, a directory that is renamed into place already
-// holding the holder's pid, so it never exists without one. Taking over a dead holder's lock
-// renames it to a name made from its token: a second waiter that judged the same lock dead then
-// fails to rename, instead of removing the new holder's lock.
+// Runs task({ dir, token }) while holding <kit>/.install.lock, a directory with one file that names
+// the holder (see processes.js). It is renamed into place with that file already inside, which only
+// works while no lock with a holder is there.
 function withLock(env, task) {
   const dir = kitDir(env);
   const lock = path.join(dir, '.install.lock');
-  const holderFile = path.join(lock, 'holder.json');
   const token = `${process.pid}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
   const maxAge = installTimeout(env, BROWSER_TIMEOUT) + 2 * MINUTE;
   const deadline = Date.now() + positiveInt(env.QA_BROWSER_LOCK_WAIT_MS, maxAge);
   const staged = path.join(dir, `.claim-${token}`);
+  // Ends exactly the hold that `holder` describes; does nothing when it has already ended.
+  const end = (holder) => {
+    try {
+      fs.unlinkSync(holder.file);
+    } catch (err) {
+      if (err.code !== 'ENOENT') throw err;
+    }
+  };
+  const removeIfEmpty = () => {
+    try {
+      fs.rmdirSync(lock);
+    } catch { /* already gone, or somebody holds it */ }
+  };
   claimKitDir(env);
   fs.mkdirSync(staged);
-  fs.writeFileSync(path.join(staged, 'holder.json'), JSON.stringify({
-    pid: process.pid, started: startedAt(process.pid), host: os.hostname(), token, at: Date.now(),
+  fs.writeFileSync(path.join(staged, `holder-${token}.json`), JSON.stringify({
+    pid: process.pid, started: startedAt(process.pid), host: os.hostname(), at: Date.now(),
   }));
   try {
     for (;;) {
@@ -496,14 +514,14 @@ function withLock(env, task) {
         fs.renameSync(staged, lock);
         break;
       } catch (err) {
-        if (!['ENOTEMPTY', 'EEXIST', 'EPERM'].includes(err.code) || !fs.existsSync(lock)) throw err;
+        const taken = ['ENOTEMPTY', 'EEXIST'].includes(err.code) || (err.code === 'EPERM' && fs.existsSync(lock));
+        if (!taken) throw err;
       }
-      const holder = readJson(holderFile);
+      const holder = holderOf(lock);
       const alive = holder ? liveHolder(holder, maxAge) : 'an unknown process';
       if (!alive) {
-        try {
-          fs.renameSync(lock, path.join(dir, `.stale-${String(holder.token).replace(/[^\w-]/g, '')}`));
-        } catch { /* another waiter took it over */ }
+        end(holder);
+        removeIfEmpty();
         continue;
       }
       if (Date.now() > deadline) {
@@ -512,21 +530,16 @@ function withLock(env, task) {
       sleep(200);
     }
     try {
-      return task(holderFile);
+      return task({ dir: lock, token });
     } finally {
-      const holder = readJson(holderFile);
-      if (holder && holder.token === token) {
-        // Renamed first: deleting in place would leave the lock empty for a moment, and a waiter
-        // can rename its claim onto an empty directory.
-        const released = path.join(dir, `.released-${token}`);
-        fs.renameSync(lock, released);
-        fs.rmSync(released, { recursive: true, force: true });
-      }
+      const holder = holderOf(lock);
+      if (holder && holder.token === token) end(holder);
+      removeIfEmpty();
     }
   } finally {
     fs.rmSync(staged, { recursive: true, force: true });
     for (const name of listDir(dir)) {
-      if (!/^\.(stale|claim|released)-/.test(name)) continue;
+      if (!name.startsWith('.claim-')) continue;
       const stale = path.join(dir, name);
       try {
         if (Date.now() - fs.statSync(stale).ctimeMs > 24 * 60 * MINUTE) fs.rmSync(stale, { recursive: true, force: true });
@@ -537,10 +550,51 @@ function withLock(env, task) {
 
 // ── install steps ───────────────────────────────────────────────────────────
 
-function npmInstall(env, spec) {
+function npmInstall(dir, spec) {
   // --include=optional: a user-level omit=optional would drop the package with the binary.
   return ['npm', 'install', '--ignore-scripts', '--include=optional', '--save-exact', '--no-audit', '--no-fund',
-    '--prefix', kitDir(env), spec];
+    '--prefix', dir, spec];
+}
+
+// How one kit package is installed: into .new-<name>, which replaces <name> only when npm finished
+// and works(dir) holds. Until then the copy that is there stays. Use only while holding the lock.
+function kitPackage(env, name, spec, works) {
+  const [dir, fresh, old] = [name, `.new-${name}`, `.old-${name}`].map((entry) => path.join(kitDir(env), entry));
+  const remove = (target) => fs.rmSync(target, { recursive: true, force: true });
+  // npm calls a package "up to date" when its directory is there, even with damaged files.
+  const byHand = `${fs.existsSync(dir) ? `rm -rf ${shellWord(dir)} && ` : ''}${commandLine(npmInstall(dir, spec))}`
+    + ` && touch ${shellWord(path.join(dir, INSTALLED))}`;
+  return {
+    argv: npmInstall(fresh, spec),
+    byHand,
+    // A run that was killed between the two renames below left the old copy aside.
+    recover: () => {
+      if (!lstat(dir) && lstat(old)) fs.renameSync(old, dir);
+    },
+    prepare: () => remove(fresh),
+    accept: () => {
+      fs.writeFileSync(path.join(fresh, INSTALLED), '');
+      if (!works(fresh)) return false;
+      remove(old);
+      if (lstat(dir)) fs.renameSync(dir, old);
+      try {
+        fs.renameSync(fresh, dir);
+      } catch (err) {
+        if (lstat(old)) fs.renameSync(old, dir);
+        throw err;
+      }
+      remove(old);
+      return true;
+    },
+    cleanUp: () => remove(fresh),
+  };
+}
+
+// Playwright's browser cache is shared by every project on the machine, and each install deletes the
+// builds it finds no owner for. This variable is Playwright's own switch for that; the versions a
+// project can pin for its MCP server do not all have the --no-remove option.
+function playwrightInstall(...args) {
+  return ['env', 'PLAYWRIGHT_SKIP_BROWSER_GC=1', 'npx', '--yes', ...args];
 }
 
 function nodeProblem(env) {
@@ -555,7 +609,7 @@ class Setup {
     this.env = env;
     this.log = log;
     this.autoInstall = cfg.autoInstall !== false;
-    this.holderFile = null; // set while the install lock is held
+    this.lock = null; // set while the install lock is held
     this.byHand = false; // something is missing that the operator must install
     this.notes = [];
     this.result = {
@@ -564,12 +618,15 @@ class Setup {
   }
 
   run(argv, { timeout, cwd }) {
-    return run(argv, this.env, { timeout, cwd, holderFile: this.holderFile });
+    return run(argv, this.env, { timeout, cwd, lock: this.lock });
   }
 
   // Installs one missing thing: argv, then isPresent() must hold. Returns true when it does.
-  install(what, argv, isPresent, { timeout, notInstalled, problem, prepare = () => {} } = {}) {
-    const command = commandLine(argv);
+  // `kitPackage` replaces argv for what goes into the kit directory.
+  install(what, argv, isPresent, { timeout, notInstalled, problem } = {}) {
+    const steps = Array.isArray(argv)
+      ? { argv, byHand: commandLine(argv), recover() {}, prepare() {}, accept: () => true, cleanUp() {} } : argv;
+    const command = steps.byHand;
     if (!this.autoInstall) {
       if (isPresent()) return true;
       try {
@@ -583,15 +640,21 @@ class Setup {
       return false;
     }
     if (problem) return this.fail(problem, what);
-    const step = (holderFile) => {
-      this.holderFile = holderFile;
+    const step = (lock) => {
+      this.lock = lock;
+      steps.recover();
       if (isPresent()) return true; // another run installed it while this one waited
-      this.log(`Installing ${what}: ${command}`);
-      prepare();
-      const res = this.run(argv, { timeout: installTimeout(this.env, timeout), cwd: kitDir(this.env) });
-      if (res.ok && isPresent()) {
-        this.result.actions.push(`installed ${what}: ${command}`);
-        return true;
+      this.log(`Installing ${what}: ${commandLine(steps.argv)}`);
+      steps.prepare();
+      let res;
+      try {
+        res = this.run(steps.argv, { timeout: installTimeout(this.env, timeout), cwd: kitDir(this.env) });
+        if (res.ok && steps.accept() && isPresent()) {
+          this.result.actions.push(`installed ${what}: ${commandLine(steps.argv)}`);
+          return true;
+        }
+      } finally {
+        steps.cleanUp();
       }
       this.result.commands.push(command);
       return this.fail(`Installing ${what} failed.\nCommand: ${command}\nError: ${res.ok ? notInstalled : res.error}`, what);
@@ -602,7 +665,7 @@ class Setup {
       this.result.commands.push(command);
       return this.fail(`Installing ${what} failed: ${err.message}\nCommand: ${command}`, what);
     } finally {
-      this.holderFile = null;
+      this.lock = null;
     }
   }
 
@@ -626,8 +689,8 @@ class Setup {
 }
 
 function installChromium(setup, headed) {
-  const argv = headed ? ['npx', '--yes', PLAYWRIGHT_SPEC, 'install', 'chromium']
-    : ['npx', '--yes', PLAYWRIGHT_SPEC, 'install', '--only-shell', 'chromium'];
+  const argv = headed ? playwrightInstall(PLAYWRIGHT_SPEC, 'install', 'chromium')
+    : playwrightInstall(PLAYWRIGHT_SPEC, 'install', '--only-shell', 'chromium');
   const isPresent = () => {
     const chromium = findChromium(setup.env, { headed });
     return chromium !== null && chromium.source !== 'system';
@@ -647,9 +710,9 @@ function ensureAgentBrowser(setup, cfg, headed) {
   }
   if (rejected.length > 0) setup.notes.push(`Using the kit's own agent-browser: ${rejected.join('; ')}. That copy was left as it is.`);
   if (!found) {
-    const installed = setup.install('agent-browser', npmInstall(env, AGENT_BROWSER_SPEC), () => kitAgentBrowserWorks(env), {
+    const kit = kitPackage(env, AGENT_BROWSER_DIR, AGENT_BROWSER_SPEC, (dir) => kitAgentBrowserWorks(env, dir));
+    const installed = setup.install('agent-browser', kit, () => kitAgentBrowserWorks(env), {
       timeout: NPM_TIMEOUT,
-      prepare: () => removeKitPackages(env, ['agent-browser', '@agent-browser']),
       problem: nodeProblem(env),
       notInstalled: `npm succeeded, but there is no working native binary for ${process.platform}-${process.arch}`,
     });
@@ -704,9 +767,9 @@ let workingMcp = ''; // the server this process already started once
 
 // The kit's Playwright MCP, only if it starts and is the pinned version: files alone do not show a
 // damaged install.
-function kitPlaywrightMcp(env) {
-  if (!isKitDir(env)) return null;
-  const cli = path.join(kitDir(env), 'node_modules', '@playwright', 'mcp', 'cli.js');
+function kitPlaywrightMcp(env, dir = path.join(kitDir(env), PLAYWRIGHT_MCP_DIR)) {
+  if (!isKitDir(env) || !fs.existsSync(path.join(dir, INSTALLED))) return null;
+  const cli = path.join(dir, 'node_modules', '@playwright', 'mcp', 'cli.js');
   if (cli === workingMcp) return cli;
   if (!fs.existsSync(cli)) return null;
   const started = run([process.execPath, cli, '--version'], env, { timeout: 30 * 1000 });
@@ -727,9 +790,9 @@ function ensurePlaywrightFallback(setup, cfg) {
   }
   // It attaches to agent-browser's browser over CDP, so it needs no browser of its own.
   if (kitPlaywrightMcp(setup.env)) return;
-  setup.install('@playwright/mcp', npmInstall(setup.env, PLAYWRIGHT_MCP_SPEC), () => kitPlaywrightMcp(setup.env) !== null, {
+  const kit = kitPackage(setup.env, PLAYWRIGHT_MCP_DIR, PLAYWRIGHT_MCP_SPEC, (dir) => kitPlaywrightMcp(setup.env, dir) !== null);
+  setup.install('@playwright/mcp', kit, () => kitPlaywrightMcp(setup.env) !== null, {
     timeout: NPM_TIMEOUT,
-    prepare: () => removeKitPackages(setup.env, ['@playwright/mcp', 'playwright', 'playwright-core']),
     notInstalled: 'npm succeeded, but the server does not start',
   });
 }
@@ -862,6 +925,26 @@ function configuredMcp(harness, env, projectDir) {
   return { spec: PLAYWRIGHT_MCP_SPEC, isFixed: true, browser: undefined, ownBrowser: false };
 }
 
+// Where Playwright looks for the browsers it calls channels, from its registry (1.63 and 1.67). They
+// belong to the system, and its dry run prints "<system>" for them whether they are there or not.
+const CHANNEL_FILES = {
+  chrome: ['opt/google/chrome/chrome', MAC_CHROME],
+  'chrome-beta': ['opt/google/chrome-beta/chrome', 'Applications/Google Chrome Beta.app/Contents/MacOS/Google Chrome Beta'],
+  'chrome-dev': ['opt/google/chrome-unstable/chrome', 'Applications/Google Chrome Dev.app/Contents/MacOS/Google Chrome Dev'],
+  'chrome-canary': ['opt/google/chrome-canary/chrome', 'Applications/Google Chrome Canary.app/Contents/MacOS/Google Chrome Canary'],
+  msedge: ['opt/microsoft/msedge/msedge', 'Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge'],
+  'msedge-beta': ['opt/microsoft/msedge-beta/msedge', 'Applications/Microsoft Edge Beta.app/Contents/MacOS/Microsoft Edge Beta'],
+  'msedge-dev': ['opt/microsoft/msedge-dev/msedge', 'Applications/Microsoft Edge Dev.app/Contents/MacOS/Microsoft Edge Dev'],
+  'msedge-canary': ['Applications/Microsoft Edge Canary.app/Contents/MacOS/Microsoft Edge Canary'],
+  'moz-firefox': ['snap/bin/firefox', 'Applications/Firefox.app/Contents/MacOS/firefox'],
+  'moz-firefox-beta': ['opt/firefox-beta/firefox', 'Applications/Firefox.app/Contents/MacOS/firefox'],
+  'moz-firefox-nightly': ['opt/firefox-nightly/firefox', 'Applications/Firefox Nightly.app/Contents/MacOS/firefox'],
+};
+
+function hasChannel(env, name) {
+  return Object.hasOwn(CHANNEL_FILES, name) && CHANNEL_FILES[name].some((file) => isExecutable(systemPath(env, file)));
+}
+
 // The server's version decides which browser build it accepts, so its own installer is used.
 // Without --browser it starts Google Chrome, which only the system can install.
 function ensureMcpBrowser(setup, harness, projectDir) {
@@ -869,8 +952,11 @@ function ensureMcpBrowser(setup, harness, projectDir) {
   const server = configuredMcp(harness, env, projectDir);
   if (server.ownBrowser || env.PLAYWRIGHT_MCP_EXECUTABLE_PATH || env.PLAYWRIGHT_MCP_CDP_ENDPOINT) return;
   const wanted = server.browser || env.PLAYWRIGHT_MCP_BROWSER || 'chrome';
-  const chromeFiles = ['opt/google/chrome/chrome', MAC_CHROME].map((file) => systemPath(env, file));
-  if (wanted === 'chrome' && chromeFiles.some(isExecutable)) return;
+  if (!/^[a-z][a-z0-9-]*$/.test(wanted)) {
+    setup.fail(`The ${harness} MCP configuration asks for the browser ${JSON.stringify(wanted)}, which is not a browser name. Correct its "--browser" argument.`);
+    return;
+  }
+  if (hasChannel(env, wanted)) return;
 
   const browser = wanted === 'chrome' ? 'chromium' : wanted;
   const installer = [server.spec, 'install-browser'];
@@ -879,13 +965,13 @@ function ensureMcpBrowser(setup, harness, projectDir) {
     const res = setup.run(['npx', fetch, ...installer, '--dry-run', browser], { timeout: 2 * MINUTE, cwd: homeOf(env) });
     const dirs = [...res.stdout.matchAll(/Install location:\s+(\S.*)/g)].map((m) => m[1].trim());
     return res.ok && dirs.length > 0
-      && dirs.every((dir) => dir === '<system>' || fs.existsSync(path.join(dir, 'INSTALLATION_COMPLETE')));
+      && dirs.every((dir) => (dir === '<system>' ? hasChannel(env, browser) : fs.existsSync(path.join(dir, 'INSTALLATION_COMPLETE'))));
   };
   if (!server.isFixed) {
     setup.notes.push(`The ${harness} MCP configuration does not fix the @playwright/mcp version. The browser is the one for ${server.spec}; `
       + `another version may ask for a different one. Set it to ${server.spec} there.`);
   }
-  const present = setup.install(browser, ['npx', '--yes', ...installer, browser], isPresent, {
+  const present = setup.install(browser, playwrightInstall(...installer, browser), isPresent, {
     timeout: BROWSER_TIMEOUT, notInstalled: 'the browser is still not there',
   });
   if (present && wanted === 'chrome') {
