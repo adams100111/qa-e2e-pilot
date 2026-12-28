@@ -55,12 +55,15 @@ prefix=""; prev=""
 for a in "$@"; do [ "$prev" = --prefix ] && prefix="$a"; prev="$a"; done
 case "$*" in
   *agent-browser@*)
+    [ ! -d "$prefix/node_modules/@agent-browser/$NATIVE_PKG" ] || { echo "up to date"; exit 0; }
     mkdir -p "$prefix/node_modules/agent-browser"
     [ -n "${FAKE_NPM_NO_NATIVE:-}" ] && exit 0
     mkdir -p "$prefix/node_modules/@agent-browser/$NATIVE_PKG/bin"
     cp "$CASE/native" "$prefix/node_modules/@agent-browser/$NATIVE_PKG/bin/agent-browser"
     chmod 644 "$prefix/node_modules/@agent-browser/$NATIVE_PKG/bin/agent-browser" ;;
   *@playwright/mcp@*)
+    [ ! -d "$prefix/node_modules/@playwright/mcp" ] || { echo "up to date"; exit 0; }
+    mkdir -p "$prefix/node_modules/playwright-core"; echo '{}' > "$prefix/node_modules/playwright-core/package.json"
     mkdir -p "$prefix/node_modules/@playwright/mcp"
     echo '{"name":"@playwright/mcp","version":"0.0.88"}' > "$prefix/node_modules/@playwright/mcp/package.json"
     echo '//' > "$prefix/node_modules/@playwright/mcp/cli.js" ;;
@@ -250,12 +253,29 @@ contains "no npm on PATH: says so" "$(get "$OUT" 'd.ok+d.message')" "npm is not 
 new_case; fake_ab "$C/native" 0.45.1 broken; OUT="$(js 'm.ensure(cfg,env,{})')"
 contains "a browser that cannot start: not ok, with the tool's own error" "$(get "$OUT" 'd.ok+d.message')" "libnss3.so"
 
+# A damaged or outdated kit copy is repaired. Real npm calls it "up to date", as the fake does.
+for damage in empty truncated old; do
+  new_case; shell_at "$C/home/.cache/ms-playwright" 1260; js 'm.ensure(cfg,env,{})' >/dev/null; : > "$LOG"
+  case "$damage" in
+    empty) : > "$(KIT_AB)" ;;
+    truncated) printf 'garbage' > "$(KIT_AB)" ;;
+    old) fake_ab "$(KIT_AB)" 0.45.0 "" ;;
+  esac
+  OUT="$(js 'm.ensure(cfg,env,{})')"
+  check "kit copy $damage: reinstalled and usable" "$(get "$OUT" 'd.ok')$(log | grep -c '^npm')$(js 'm.findAgentBrowser(cfg,env).version')" "true10.45.1"
+  not_contains "kit copy $damage: no claim that it was left alone" "$(get "$OUT" 'd.message')" "left as it is"
+done
+
 # === lock ===================================================================
 new_case
 js 'm.ensure(cfg,env,{}).ok' '{}' FAKE_NPM_SLEEP=1 > "$C/a" & A=$!
 js 'm.ensure(cfg,env,{}).ok' '{}' FAKE_NPM_SLEEP=1 > "$C/b" & B=$!
 wait "$A" "$B"
 check "two runs at once: both ok, one npm install" "$(cat "$C/a" "$C/b" | tr -d '\n')$(log | grep -c '^npm')" "truetrue1"
+new_case
+for i in 1 2 3 4 5 6; do js 'm.ensure(cfg,env,{}).ok' > "$C/w$i" & done; wait
+check "six runs at once: all ok, one npm install" "$(cat "$C"/w? | sort | uniq -c | tr -s ' ')$(log | grep -c '^npm')" " 6 true1"
+check "a finished lock leaves no lock directory" "$([ -e "$KIT/.install.lock" ] && echo yes || echo no)" "no"
 sleep 0 & DEAD=$!; wait "$DEAD"
 new_case; mkdir -p "$KIT/.install.lock"
 printf '{"pid":%s,"host":"%s","token":"t1","at":%s}' "$DEAD" "$(node -p 'os.hostname()')" "$(node -p 'Date.now()')" > "$KIT/.install.lock/holder.json"
@@ -275,6 +295,8 @@ contains "fallback: pinned version" "$(log)" "@playwright/mcp@0.0.88"
 contains "playwrightMcp after install: the kit copy, no npx" "$(js 'm.playwrightMcp(env).join(" ")')" "$KIT/node_modules/@playwright/mcp/cli.js"
 : > "$LOG"; js 'm.ensure(cfg,env,{need:"playwright-fallback"})' >/dev/null
 check "fallback: installed once" "$(log | wc -l | tr -d ' ')" "0"
+rm -r "$KIT/node_modules/playwright-core"
+check "fallback with a missing dependency: reinstalled" "$(get "$(js 'm.ensure(cfg,env,{need:"playwright-fallback"})')" 'd.ok')$(log | grep -c '^npm')" "true1"
 new_case; OUT="$(js 'm.ensure(cfg,env,{need:"playwright-fallback"})' '{"driver":"agent-browser"}')"
 check "driver agent-browser never gets Playwright" "$(get "$OUT" 'd.ok')$(log | wc -l | tr -d ' ')" "false0"
 contains "and the message names the setting" "$(get "$OUT" 'd.message')" 'browser.driver'

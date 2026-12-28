@@ -287,6 +287,18 @@ function kitAgentBrowser(env) {
   return binary;
 }
 
+function kitAgentBrowserWorks(env) {
+  const binary = kitAgentBrowser(env);
+  return binary !== null && isAtLeast(versionOf(binary, env), AGENT_BROWSER_VERSION);
+}
+
+// npm calls a package "up to date" when its directory is there, even if its files are empty or
+// cut short, so a damaged or outdated kit copy must go before npm installs it again. Only ever
+// the kit's own packages, and only while holding the install lock.
+function removeKitPackages(env, names) {
+  for (const name of names) fs.rmSync(path.join(kitDir(env), 'node_modules', name), { recursive: true, force: true });
+}
+
 // What ensure() learned about a copy the kit does not own: "own" (works by itself), "sandbox"
 // (needs --no-sandbox) or "browser" (has no browser). Kept for that exact file only.
 function checksFile(env) {
@@ -320,7 +332,8 @@ function startEnv(found, env, headed) {
   return mode === 'sandbox' ? sandboxEnv(env) : {};
 }
 
-// Returns { found, rejected }: rejected says why a copy that is present was not taken.
+// Returns { found, rejected }: rejected says why a copy the kit does not own was not taken.
+// An unusable kit copy is simply not found; ensure() installs it again.
 function locate(cfg, env, headed) {
   const configured = cfg.agentBrowserPath;
   const candidates = configured
@@ -335,6 +348,7 @@ function locate(cfg, env, headed) {
     }
     const version = versionOf(file, env);
     if (!isAtLeast(version, AGENT_BROWSER_VERSION)) {
+      if (source === 'kit') continue;
       rejected.push(version
         ? `${file} is version ${version}, older than the ${AGENT_BROWSER_VERSION} this kit needs`
         : `${file} does not report a version`);
@@ -428,7 +442,13 @@ function withLock(env, task) {
       return task();
     } finally {
       const holder = readJson(holderFile);
-      if (holder && holder.token === token) fs.rmSync(lock, { recursive: true, force: true });
+      if (holder && holder.token === token) {
+        // Renamed first: deleting in place would leave the lock empty for a moment, and a waiter
+        // can rename its claim onto an empty directory.
+        const released = path.join(dir, `.released-${token}`);
+        fs.renameSync(lock, released);
+        fs.rmSync(released, { recursive: true, force: true });
+      }
     }
   } finally {
     fs.rmSync(staged, { recursive: true, force: true });
@@ -470,7 +490,7 @@ class Setup {
   }
 
   // Installs one missing thing: argv, then isPresent() must hold. Returns true when it does.
-  install(what, argv, isPresent, { timeout, notInstalled, problem } = {}) {
+  install(what, argv, isPresent, { timeout, notInstalled, problem, prepare = () => {} } = {}) {
     const command = commandLine(argv);
     if (!this.autoInstall) {
       this.byHand = true;
@@ -482,6 +502,7 @@ class Setup {
     const step = () => {
       if (isPresent()) return true; // another run installed it while this one waited
       this.log(`Installing ${what}: ${command}`);
+      prepare();
       const res = run(argv, this.env, { timeout: installTimeout(this.env, timeout), cwd: kitDir(this.env) });
       if (res.ok && isPresent()) {
         this.result.actions.push(`installed ${what}: ${command}`);
@@ -539,10 +560,11 @@ function ensureAgentBrowser(setup, cfg, headed) {
   }
   if (rejected.length > 0) setup.notes.push(`Using the kit's own agent-browser: ${rejected.join('; ')}. That copy was left as it is.`);
   if (!found) {
-    const installed = setup.install('agent-browser', npmInstall(env, AGENT_BROWSER_SPEC), () => kitAgentBrowser(env) !== null, {
+    const installed = setup.install('agent-browser', npmInstall(env, AGENT_BROWSER_SPEC), () => kitAgentBrowserWorks(env), {
       timeout: NPM_TIMEOUT,
+      prepare: () => removeKitPackages(env, ['agent-browser', '@agent-browser']),
       problem: nodeProblem(env),
-      notInstalled: `npm succeeded, but the native binary for ${process.platform}-${process.arch} is not there`,
+      notInstalled: `npm succeeded, but there is no working native binary for ${process.platform}-${process.arch}`,
     });
     if (!installed) {
       // List every command at once when the operator installs by hand.
@@ -550,10 +572,6 @@ function ensureAgentBrowser(setup, cfg, headed) {
       return;
     }
     found = locate(cfg, env, headed).found;
-    if (!found) {
-      setup.fail(`The installed agent-browser does not run: ${kitAgentBrowser(env)}`, 'agent-browser');
-      return;
-    }
   }
   ensureItStarts(setup, found, headed);
 }
@@ -594,7 +612,8 @@ function kitPlaywrightMcp(env) {
   const dir = path.join(kitDir(env), 'node_modules', '@playwright', 'mcp');
   const cli = path.join(dir, 'cli.js');
   const manifest = readJson(path.join(dir, 'package.json'));
-  return manifest && manifest.version === PLAYWRIGHT_MCP_VERSION && fs.existsSync(cli) ? cli : null;
+  const core = path.join(kitDir(env), 'node_modules', 'playwright-core', 'package.json');
+  return manifest && manifest.version === PLAYWRIGHT_MCP_VERSION && fs.existsSync(cli) && fs.existsSync(core) ? cli : null;
 }
 
 function playwrightMcp(env) {
@@ -610,7 +629,9 @@ function ensurePlaywrightFallback(setup, cfg) {
   // It attaches to agent-browser's browser over CDP, so it needs no browser of its own.
   if (kitPlaywrightMcp(setup.env)) return;
   setup.install('@playwright/mcp', npmInstall(setup.env, PLAYWRIGHT_MCP_SPEC), () => kitPlaywrightMcp(setup.env) !== null, {
-    timeout: NPM_TIMEOUT, notInstalled: 'npm succeeded, but the package is not there',
+    timeout: NPM_TIMEOUT,
+    prepare: () => removeKitPackages(setup.env, ['@playwright/mcp', 'playwright', 'playwright-core']),
+    notInstalled: 'npm succeeded, but the package is not there',
   });
 }
 
