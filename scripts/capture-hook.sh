@@ -616,6 +616,7 @@ print("true" if v else "false")
       && clean_out="$(printf '%s' "$tool_response" | node "${ROOT}/scripts/browser/secrets.js" scrub "$run_dir" "$out_as")" && [[ -n "$clean_out" ]]; then
       tool_input="$clean_in"; tool_response="$clean_out"
     else
+      export QA_TOOLSTREAM_WITHHELD=1
       tool_input="{\"_captureHookNote\":\"${withheld}\"}"; tool_response="\"${withheld}\""
     fi
   fi
@@ -665,7 +666,8 @@ print("true" if v else "false")
       # typed with the Playwright tools: remember it, so no other call of the run records it either
       if [[ "$rb_secrets" != "[]" ]] && command -v node >/dev/null 2>&1; then
         printf '%s' "$rb_secrets" | node "${ROOT}/scripts/browser/secrets.js" learn "$run_dir" \
-          || warn "a typed secret could not be remembered, so other calls that hold it are not masked"
+          || { warn "a typed secret could not be remembered, so the calls of this run are recorded without their content"
+               [[ -f "${run_dir}/.browser-secrets" ]] || echo unavailable > "${run_dir}/.browser-secrets"; }
       fi
     else
       warn "redact-browser failed for ${tool_name}, recording a placeholder instead of risking a typed secret"

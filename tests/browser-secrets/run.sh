@@ -6,9 +6,9 @@ HERE="$(cd "$(dirname "$0")" && pwd)"; ROOT="$(cd "$HERE/../.." && pwd)"
 B="$ROOT/scripts/browser.sh"
 if [[ $# -eq 0 ]]; then
   OUTS="$(mktemp -d)"; trap 'rm -rf "$OUTS"' EXIT; rc=0; pids=""
-  for part in jq python3 rest; do bash "$HERE/run.sh" "$part" > "$OUTS/$part" 2>&1 & pids="$pids $!"; done
+  for part in jq python3 rest proof-jq proof-python3; do bash "$HERE/run.sh" "$part" > "$OUTS/$part" 2>&1 & pids="$pids $!"; done
   for pid in $pids; do wait "$pid" || rc=1; done
-  cat "$OUTS/jq" "$OUTS/python3" "$OUTS/rest"; exit "$rc"
+  cat "$OUTS"/*; exit "$rc"
 fi
 E="$1"
 . "$ROOT/tests/browser-driver/lib.sh"
@@ -17,7 +17,45 @@ R="$WORK/p/.qa/runs/r1"; JE="$ROOT/skills/checkpointing-qa-memory/scripts"
 shell_call() { ( cd "$WORK/p" && jq -cn --arg c "$1" --arg o "${2:-ok}" '{tool_name:"Bash",tool_input:{command:$c},tool_response:{stdout:$o}}' | CLAUDE_PLUGIN_ROOT="$ROOT" bash "$ROOT/scripts/capture-hook.sh" >/dev/null 2>&1 ); }
 all() { cat "$R"/*.json* "$R"/evidence/*/* 2>/dev/null; }
 valid() { jq -es 'length>0' "$1" >/dev/null 2>&1 && echo yes; }
-if [[ "$E" != rest ]]; then
+if [[ "$E" == proof-* ]]; then
+export QA_ENGINE="${E#proof-}"; SEC="$ROOT/scripts/browser/secrets.js"
+learn() { ( cd "$WORK/p" && jq -cn '$ARGS.positional' --args "$@" | node "$SEC" learn .qa/runs/r1 ); }
+ev() { ( cd "$WORK/p" && bash "$JE/record-evidence.sh" r1 "$@" 2>&1 ); }
+prov() { ( cd "$WORK/p" && bash "$ROOT/scripts/provenance.sh" check r1 ".qa/runs/r1/evidence/$1/$2-read-back.json" 2>&1 ); }
+row() { printf '%s' "$1" > "$R/checklist.json"; }
+
+# identifiers stay what they are, also when a password is the same word
+fresh '{"browser":{"driver":"both"},"personas":[{"id":"admin","expectedSubject":"mona@shop.test"}]}'
+b browser_navigate '{"url":"http://app.test/x"}' >/dev/null; ADMIN_PW=admin b browser_type '{"target":"@e18","textEnv":"ADMIN_PW"}' >/dev/null; learn 2026 fail mona@shop.test
+ev C1 bake --persona admin --read-back '{"id":7,"by":"admin"}' --multiplicity 1 >/dev/null
+check "[$E] evidence stays under its persona" "$(ls "$R/evidence")" "admin"; check "[$E] and names it" "$(jq -r '.persona // "admin"' "$R/evidence/admin/C1/bake-read-back.json")" "admin"
+check "[$E] its content is masked" "$(jq -r .readBack.by "$R/evidence/admin/C1/bake-read-back.json" | grep -c admin)" "0"
+( cd "$WORK/p" && bash "$JE/journal.sh" append r1 '{"event":"criterion_verdict","criterionId":"C1","personaId":"admin","verdict":"fail","lastAction":"typed admin"}' )
+check "[$E] ids, verdict and time in the journal are kept" "$(jq -r '"\(.personaId) \(.verdict) \(.t|length)"' "$R/journal.ndjson" | tail -1)" "admin fail 20"; check "[$E] the time is still a time" "$(tail -1 "$R/journal.ndjson" | jq -r '.t|test("^[0-9]{4}-")')" "true"
+not_contains "[$E] the free text is masked" "$(jq -r .lastAction "$R/journal.ndjson" | tail -1)" "admin"
+ev C1 identity --persona admin --method whoami --subject mona@shop.test >/dev/null; contains "[$E] the expected identity stays readable" "$(cat "$R"/evidence/admin/*identity.json "$R"/evidence/admin/*/identity.json 2>/dev/null)" "mona@shop.test"
+
+# proof made before and after the value became a secret holds
+fresh; shell_call "get" '{"no":"INV-2025-7781"}'; ev C1 bake --read-back '{"no":"INV-2025-7781"}' --multiplicity 1 >/dev/null; check "[$E] bound before" "$(prov C1 bake)" "bound"
+L0="$(wc -c < "$R/toolstream.jsonl")"; learn INV-2025-7781; not_contains "[$E] the value is gone from log and evidence" "$(all)" "7781"; check "[$E] with the same length" "$(wc -c < "$R/toolstream.jsonl")" "$L0"
+check "[$E] the old proof still binds" "$(prov C1 bake)" "bound"; ev C2 bake --read-back '{"no":"INV-2025-7781"}' --multiplicity 1 >/dev/null; check "[$E] so does a new one" "$(prov C2 bake)" "bound"
+# proof that was never captured does not
+learn other@shop.test; shell_call "echo x" "INV-2025-7781"; ev C3 bake --read-back '{"email":"other@shop.test"}' --multiplicity 1 >/dev/null; contains "[$E] a masked value that was never read back does not bind" "$(prov C3 bake)" "unbound"
+# two different secrets stay different
+ev C4 action-trace --steps '[{"tool":"browser_click"}]' --fingerprint-before '{"m":"INV-2025-7781"}' --fingerprint-after '{"m":"other@shop.test"}' >/dev/null
+check "[$E] a change from one to the other is still a change" "$(jq -r '[.. | strings | select(test("^[*#~^=+!:]+$"))] | unique | length' "$R/evidence/C4/action-trace.json")" "2"
+
+# failures and races
+fresh; shell_call "echo Retry-Secret-1"; if [[ "$(id -u)" != 0 ]]; then chmod 400 "$R/toolstream.jsonl"; learn Retry-Secret-1 2>/dev/null; check "[$E] a log that cannot be cleaned is an error" "$?" 1; chmod 600 "$R/toolstream.jsonl"; fi
+learn Retry-Secret-1; not_contains "[$E] and the next try cleans it" "$(TS)" "Retry-Secret-1"
+learn first-one; for i in 1 2 3 4; do for d in 1 2 3; do shell_call "echo n$i-$d" "Race-Val-$i" & done; sleep "0.$i"; learn "Race-Val-$i"; done; wait
+check "[$E] a call in flight while a secret is learned is cleaned as well" "$(TS | grep -c 'Race-Val-')" "0"; check "[$E] and no call is lost" "$(TS | grep -c '"command":"echo n')" "12"
+( cd "$WORK/p" && bash "$ROOT/scripts/toolstream.sh" append r1 '{"tool":"browser_x","args":{"a":"first-one"}}' ); not_contains "[$E] a derived event is checked too" "$(TS)" "first-one"
+learn 482913; shell_call "get" '{"log":"code:\n482913"}'; not_contains "[$E] a short one after a line break is found" "$(TS)" "482913"
+# the address of the page
+fresh; b browser_navigate '{"url":"http://app.test/x"}' >/dev/null; printf Reset-tok-77aa > "$WORK/p/t"; b browser_type '{"target":"@e18","textFile":"t"}' >/dev/null; b browser_navigate '{"url":"http://app.test/reset/Reset-tok-77aa"}' >/dev/null
+not_contains "[$E] the session file does not keep it in an address" "$(cat "$R"/*.json*)" "Reset-tok-77aa"
+elif [[ "$E" != rest ]]; then
 export QA_ENGINE=$E
 fresh; b browser_navigate '{"url":"http://app.test/x"}' >/dev/null
 shell_call "printf '%s' 'Zq9 it'\\''s-F1LE' > /tmp/pw"; shell_call "curl http://h/kept"

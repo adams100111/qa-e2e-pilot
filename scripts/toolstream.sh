@@ -304,7 +304,18 @@ print(json.dumps(obj, separators=(",", ":")))
       || die "append: python3 failed to stamp seq/ts onto the event."
   fi
 
-  echo "$line" >> "$file"
+  # Values that were typed as secrets in this run never reach the toolstream (scripts/browser/secrets.js).
+  # The second check is for a value that became one during the write.
+  local secrets="${BASH_SOURCE[0]%/*}" run_path="$dir"
+  [[ "$secrets" == "${BASH_SOURCE[0]}" ]] && secrets="."
+  secrets="${secrets}/./browser/secrets.js"
+  if [[ -f "${run_path}/.browser-secrets" && -z "${QA_TOOLSTREAM_WITHHELD:-}" ]]; then # withheld: capture-hook.sh took the content out
+    printf '%s' "$line" | node "$secrets" append "$run_path" "$file" toolstream \
+      || die "append: the event could not be checked for secrets typed in this run, so it was not written."
+  else
+    echo "$line" >> "$file"
+    [[ ! -f "${run_path}/.browser-secrets" || -n "${QA_TOOLSTREAM_WITHHELD:-}" ]] || node "$secrets" settle "$run_path" || die "append: the run could not be cleaned of a typed secret."
+  fi
 }
 
 # ---------------------------------------------------------------------------

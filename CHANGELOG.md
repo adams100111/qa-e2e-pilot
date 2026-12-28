@@ -26,8 +26,9 @@ Design in [ADR-0038](./docs/adr/0038-browser-driver-layer.md).
 - **A typed secret stays out of the whole record, wherever it came from.** `textFile`/`valueFile` type a
   value from a file, as `textEnv`/`valueEnv` do from a variable. Once a secret is typed, the kit takes it
   out of every shell command and output, journal line, evidence file and bug of that run, also when it
-  was read from a file or built by a script, and blanks it in lines written before. Text that comes
-  through standard input is masked in the act and in shell commands.
+  was read from a file or built by a script, and in what was recorded before. The same value always gets
+  the same mask, so evidence still matches the call it came from. Text that comes through standard input
+  is masked in the act and in shell commands.
 - **`browser.playwrightServer: "own"`** for a Playwright server that pre-flight cannot see, such as one
   given with `claude --mcp-config` in CI. Pre-flight then installs nothing and does not stop for it.
 - **Visible and attached browsers**: `open-session --headed` and `--attach`.

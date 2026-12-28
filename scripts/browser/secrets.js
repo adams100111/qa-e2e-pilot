@@ -6,9 +6,15 @@
  * browser.sh knows the real value at the moment it types it. Before it does, the value is remembered
  * here as a keyed fingerprint, never as text, in ~/.local/share/qa-e2e-pilot/secrets (only this user can
  * read it, outside the project, so it is not shared with a run folder). <run>/.browser-secrets names
- * that file. Every writer of a run (capture-hook.sh, journal.sh, record-evidence.sh, bug-log.sh) passes
- * its text through `scrub` when that name is there. Lines that were already in the toolstream or the
- * journal are blanked in place, with the same length, so that nobody appending at that moment loses a line.
+ * that file. Every writer of a run (capture-hook.sh, toolstream.sh, journal.sh, record-evidence.sh,
+ * bug-log.sh, the session files) passes its text through here when that name is there. What was written
+ * before is cleaned at the moment a value is learned.
+ *
+ * Each secret has its own mask, made with the key, as long as the text it replaces. So a record can be
+ * cleaned in place without losing a line that is appended at that moment, equal values stay equal and
+ * different ones different: a read-back still matches the captured call it came from, and a value that
+ * was never captured still matches nothing. Identifiers (persona, criterion, verdict, times ...) are
+ * never masked, and the sign-in names that .qa/config.json expects are not secrets.
  *
  * Two levels:
  *   secret  a password-like field, textEnv/valueEnv or textFile/valueFile: masked everywhere
@@ -17,14 +23,17 @@
  * Values under 8 characters are matched as whole words only. Under 4 they are masked in shell commands
  * and their output, but not in page text and notes, where "12" or "200" is evidence.
  *
- *   secrets.js learn <run-dir>                        stdin: JSON list of secret values
- *   secrets.js scrub <run-dir> command|output|other   stdin: JSON or text; prints it scrubbed
- *   secrets.js args  <run-dir> <arg>...               prints the arguments scrubbed, each ended by NUL
- * EXIT 0 done · 1 the fingerprints are missing or cannot be written, so nothing was printed
+ *   secrets.js learn  <run-dir>                                stdin: JSON list of secret values
+ *   secrets.js scrub  <run-dir> command|output|other|record    stdin: JSON or text; prints it scrubbed
+ *   secrets.js args   <run-dir> <arg>...                       prints record-evidence.sh's options, NUL-ended
+ *   secrets.js append <run-dir> <file> toolstream|record       stdin: one line; scrubs and appends it
+ *   secrets.js settle <run-dir>                                cleans what the run has recorded so far
+ * EXIT 0 done · 1 the fingerprints are missing or cannot be written; nothing was printed or appended
  */
 const fs = require('fs'), os = require('os'), path = require('path'), crypto = require('crypto');
 
-const MARKER = '.browser-secrets', MASK = '<redacted>';
+const MARKER = '.browser-secrets';
+const SIGNS = '*#~^=+!:';                         // a mask is made of these, so nobody takes it for a value
 const WORDCHAR = /[\p{L}\p{N}]/u;
 const mac = (key, s) => crypto.createHmac('sha256', key).update(s, 'utf8').digest('base64');
 const dir = () => path.join(process.env.HOME || os.homedir(), '.local', 'share', 'qa-e2e-pilot', 'secrets');
@@ -45,7 +54,9 @@ function spellings(v) {
   // any of them can stand in JSON, and that JSON in a JSON string (a tool's output that holds a document)
   return [...new Set(out.flatMap((s) => [s, json(s), json(json(s))]))].filter(Boolean);
 }
-const whole = (s, from, to) => !(from > 0 && WORDCHAR.test(s[from]) && WORDCHAR.test(s[from - 1])) && !(to < s.length && WORDCHAR.test(s[to - 1]) && WORDCHAR.test(s[to]));
+// An escape such as \n before the value is not a letter that belongs to it.
+const whole = (s, from, to) => !(from > 0 && WORDCHAR.test(s[from]) && WORDCHAR.test(s[from - 1]) && !(from > 1 && /[bfnrt]/.test(s[from - 1]) && s[from - 2] === '\\'))
+  && !(to < s.length && WORDCHAR.test(s[to - 1]) && WORDCHAR.test(s[to]));
 const applies = (level, n, where) => (level === 'secret' ? n >= 4 || where !== 'other' : n >= 4 && where === 'command');
 
 // ── the fingerprints ────────────────────────────────────────────────────────
@@ -75,22 +86,33 @@ function create(runDir) {
     if (e.code === 'EEXIST') fs.unlinkSync(file); else fs.copyFileSync(tmp, path.join(runDir, MARKER), fs.constants.COPYFILE_EXCL); // no hard links here
   } finally { fs.unlinkSync(tmp); }
 }
+// The sign-in names the project expects stand in its config; qa-verify compares the recorded one to them.
+function expectedNames(runDir) {
+  try {
+    const c = JSON.parse(fs.readFileSync(process.env.QA_CONFIG || path.join(runDir, '..', '..', 'config.json'), 'utf8'));
+    return new Set((c.personas || []).flatMap((p) => [p.expectedSubject].concat(p.expectedSubjects || [])).filter((x) => typeof x === 'string'));
+  } catch (e) { return new Set(); }
+}
 function learn(runDir, values, level) {
-  const wanted = [...new Set(values.map(String))].filter(Boolean);
+  const names = expectedNames(runDir), wanted = [...new Set(values.map(String))].filter((v) => v && v !== '<redacted>' && !names.has(v));
   if (!wanted.length || !fs.existsSync(runDir)) return;
   if (!open(runDir)) create(runDir);
   const st = open(runDir), known = new Set(st.items.map((i) => i.level + i.mac)), add = [];
-  for (const v of wanted) for (const s of spellings(v)) {
-    const it = { level, n: v.length, len: s.length, roll: roll(s.slice(0, HEAD), st.base), mac: mac(st.key, s) };
-    if (!known.has(it.level + it.mac)) { known.add(it.level + it.mac); add.push(JSON.stringify(it)); }
+  for (const v of wanted) {
+    const h = crypto.createHmac('sha256', st.key).update('mask:' + v, 'utf8').digest();
+    const tag = '*' + [...h.subarray(0, 15)].map((b) => SIGNS[b & 7]).join(''), num = '99' + [...h.subarray(15, 29)].map((b) => b % 10).join('');
+    for (const s of spellings(v)) {
+      const it = { level, n: v.length, raw: Buffer.byteLength(v), len: s.length, roll: roll(s.slice(0, HEAD), st.base), mac: mac(st.key, s), tag, num };
+      if (!known.has(it.level + it.mac)) { known.add(it.level + it.mac); add.push(JSON.stringify(it)); }
+    }
   }
-  if (!add.length) return;                      // known, so everything written since was already checked
-  fs.appendFileSync(st.file, add.join('\n') + '\n');
-  blank(runDir, wanted, level);
+  if (add.length) fs.appendFileSync(st.file, add.join('\n') + '\n');
+  settle(runDir);                               // always: an earlier try can have stopped half way
 }
 
 // ── taking values out of new text ───────────────────────────────────────────
-function scrubText(st, s, where) {
+// Values in one piece of text, as [from, to, value]. In JSON source an escape is never cut in two.
+function find(st, s, where, json) {
   const heads = new Map();                         // length of the head -> its hash -> length of the value -> values
   for (const it of st.items) {
     if (it.len > s.length || !applies(it.level, it.n, where)) continue;
@@ -107,75 +129,125 @@ function scrubText(st, s, where) {
       if (lens) for (const [len, items] of lens) {
         if (i + len > s.length) continue;
         const m = mac(st.key, s.slice(i, i + len));
-        if (items.some((it) => it.mac === m && (it.n >= 8 || whole(s, i, i + len)))) hits.push([i, i + len]);
+        const it = items.find((x) => x.mac === m && (x.n >= 8 || whole(s, i, i + len)));
+        if (it && !(json && (inEscape(s, i) || inEscape(s, i + len)))) hits.push([i, i + len, it]);
       }
       if (i + w >= s.length) break;
       h = (Math.imul((h - Math.imul(s.charCodeAt(i) + 1, top)) | 0, st.base) + s.charCodeAt(i + w) + 1) | 0;
     }
   }
-  if (!hits.length) return s;
-  hits.sort((a, b) => a[0] - b[0] || b[1] - a[1]);
-  let out = '', at = 0, end = -1;
-  for (const [a, b] of hits) { if (a >= end) { out += s.slice(at, a) + MASK; } end = Math.max(end, b); at = end; }
+  return hits.sort((a, b) => a[0] - b[0] || b[1] - a[1]);
+}
+function inEscape(s, at) { let n = 0; while (s[at - 1 - n] === '\\') n++; return n % 2 === 1; }
+const fit = (mask, bytes, fill) => mask.slice(0, bytes).padEnd(bytes, fill);
+function scrubText(st, s, where, json) {
+  const hits = find(st, s, where, json); if (!hits.length) return s;
+  let out = '', at = 0;
+  for (let k = 0; k < hits.length;) {
+    const [from, first, it] = hits[k]; let to = first;
+    for (k++; k < hits.length && hits[k][0] < to; k++) to = Math.max(to, hits[k][1]);
+    out += s.slice(at, from) + fit(it.tag.slice(0, it.raw), Buffer.byteLength(s.slice(from, to)), '*'); at = to;
+  }
   return out + s.slice(at);
 }
-function scrubValue(st, v, where) {
-  if (typeof v === 'string') return scrubText(st, v, where);
-  if (typeof v === 'number') return scrubText(st, String(v), where) === String(v) ? v : MASK;
-  if (Array.isArray(v)) return v.map((x) => scrubValue(st, x, where));
-  if (!v || typeof v !== 'object') return v;
-  const o = {}; for (const k of Object.keys(v)) Object.defineProperty(o, scrubText(st, k, where), { value: scrubValue(st, v[k], where), enumerable: true, writable: true, configurable: true });
-  return o;
-}
-function scrub(runDir, text, where) {
-  const st = open(runDir); if (!st) return text;
-  let v; try { v = JSON.parse(text); } catch (e) { return scrubText(st, text, where); }
-  if (v === null || typeof v !== 'object') return typeof v === 'string' ? JSON.stringify(scrubText(st, v, where)) : scrubText(st, text, where);
-  const out = JSON.stringify(scrubValue(st, v, where));
-  return out === JSON.stringify(v) ? text : out;      // untouched text keeps its own form
+function scrubNumber(st, s, where) {
+  const hits = find(st, s, where); return hits.length ? fit(hits[0][2].num, s.length, '9') : s;
 }
 
-// ── taking a value out of lines that were written before it was known ───────
-function blank(runDir, values, level) {
-  const names = fs.readdirSync(runDir).filter((n) => n === 'toolstream.jsonl' || /^journal(\..+)?\.ndjson$/.test(n));
-  const json = (s) => JSON.stringify(s).slice(1, -1);
-  const forms = []; for (const v of values) for (const s of new Set(spellings(v).flatMap((x) => [x, json(x)]))) forms.push([s, v.length]);
-  forms.sort((a, b) => b[0].length - a[0].length);
-  for (const n of names) {
-    const file = path.join(runDir, n), buf = fs.readFileSync(file), fd = fs.openSync(file, 'r+');
-    try {
-      for (let at = 0, nl; (nl = buf.indexOf(10, at)) >= 0; at = nl + 1) {
-        const line = buf.toString('utf8', at, nl);
-        const shellCall = n === 'toolstream.jsonl' && /"tool":\s?"Bash"/.test(line.slice(0, 40)), split = shellCall ? line.indexOf('"resultDigest"') : -1;
-        const fill = (mark) => {
-          let out = line;
-          for (const [s, len] of forms) for (let i = 0; (i = out.indexOf(s, i)) >= 0; i += s.length) {
-            const where = !shellCall ? 'other' : split < 0 || i < split ? 'command' : 'output';
-            // an escape such as \n before the value is not a letter that belongs to it
-            const escaped = i > 1 && /[bfnrt]/.test(out[i - 1]) && out[i - 2] === '\\';
-            if (applies(level, len, where) && (len >= 8 || whole(out, i, i + s.length) || (escaped && whole(out.slice(i), 0, s.length)))) out = out.slice(0, i) + mark.repeat(Buffer.byteLength(s)) + out.slice(i + s.length);
-          }
-          return out;
-        };
-        const ok = (t) => { try { JSON.parse(t); return true; } catch (e) { return false; } };
-        let out = fill('*');
-        if (out === line) continue;
-        if (ok(line) && !ok(out)) out = fill('9');    // it stood there as a bare number
-        const bytes = Buffer.from(out, 'utf8');
-        if (bytes.length !== nl - at) throw new Error('a line of ' + n + ' could not be cleaned');
-        fs.writeSync(fd, bytes, 0, bytes.length, at);
-      }
-    } finally { fs.closeSync(fd); }
+// The strings and numbers of a JSON source text: [from, to, path, isNumber].
+function pieces(s) {
+  const out = [], stack = []; let i = 0;
+  const here = () => stack.map((f) => (f.list ? '#' : f.key));
+  while (i < s.length) {
+    const c = s[i], top = stack[stack.length - 1];
+    if (c === '"') {
+      let j = i + 1; while (s[j] !== '"') j += s[j] === '\\' ? 2 : 1;
+      if (top && !top.list && top.name) { top.key = JSON.parse(s.slice(i, j + 1)); top.name = false; } // a field name
+      out.push([i + 1, j, here(), false]); i = j + 1;
+    } else if (c === '{') { stack.push({ name: true }); i++; } else if (c === '[') { stack.push({ list: true }); i++; } else if (c === '}' || c === ']') { stack.pop(); i++; } else if (c === ',') { if (!top.list) top.name = true; i++; } else if (/[-\d]/.test(c)) {
+      let j = i + 1; while (j < s.length && /[-+.\deE]/.test(s[j])) j++;
+      out.push([i, j, here(), true]); i = j;
+    } else i++;
   }
+  return out;
+}
+// Fields of a record that hold no page content, only what the kit itself calls things.
+const OWN = new Set(['seq', 't', 'ts', 'event', 'childId', 'childSeq', 'runId', 'run_id', 'criterionId', 'criterion_id', 'criterion', 'scenarioId', 'scenario_id', 'personaId', 'persona_id', 'persona', 'journey_id', 'phase', 'verdict', 'confidence',
+  'layer', 'suspectedLayer', 'suspected_layer', 'severity', 'kinds', 'kind', 'evidenceRefs', 'evidence_refs', 'detailRef', 'bugRef', 'bug_ref', 'bugId', 'bug_id', 'logged_at', 'criteria_order', 'order', 'tool', 'class', 'mutating', 'boundAt', 'recordedAt', 'capturedAt', 'updated_at',
+  'started_at', 'sourceRef', 'provenance', 'resultDigest', 'sha256', 'file', 'sessionLog', 'multiplicity', 'channel', 'originClass', 'statusClass', 'method', 'truncated', 'harness', 'format', 'schema']);
+const WRAP = new Set(['#', 'criteria', 'entries', 'bugs', 'records', 'verdicts', 'steps', 'findings', 'cursor']);
+function scrubJson(st, s, whereOf) {
+  let out = '', at = 0;
+  for (const [from, to, where, number] of pieces(s)) {
+    const w = whereOf(where); if (!w || from === to) continue;
+    const old = s.slice(from, to), now = number ? scrubNumber(st, old, w) : scrubText(st, old, w, true);
+    if (now !== old) { out += s.slice(at, from) + now; at = to; }
+  }
+  if (!at) return s;
+  out += s.slice(at); JSON.parse(out);            // never hand on a broken record
+  return out;
+}
+const isJson = (s) => { try { const v = JSON.parse(s); return v !== null && typeof v === 'object'; } catch (e) { return false; } };
+function scrubAs(st, text, kind) {
+  if (!isJson(text)) return kind === 'record' || kind === 'toolstream' ? text : scrubText(st, text, kind);
+  if (kind === 'toolstream') {
+    const shell = JSON.parse(text).tool === 'Bash';
+    return scrubJson(st, text, (p) => (OWN.has(p[0]) ? null : shell ? (p[0] === 'args' ? 'command' : 'output') : 'other'));
+  }
+  if (kind === 'record') return scrubJson(st, text, (p) => { let i = 0; while (WRAP.has(p[i])) i++; return OWN.has(p[i]) ? null : 'other'; });
+  return scrubJson(st, text, () => kind);
+}
+function scrub(runDir, text, kind) { const st = open(runDir); return st ? scrubAs(st, text, kind) : text; }
+
+// record-evidence.sh's options. Only those that carry content of the page are checked.
+const CONTENT = new Set(['--read-back', '--observed', '--oracle', '--shape', '--steps', '--fingerprint-before', '--fingerprint-after', '--fingerprint-target', '--session-calls', '--subject', '--action', '--match', '--label']);
+function scrubArgs(runDir, args) { return args.map((a, i) => (CONTENT.has(args[i - 1]) ? scrub(runDir, a, 'other') : a)); }
+
+// ── what the run has recorded so far ────────────────────────────────────────
+// Written in place, each value over the same bytes, so a line that is appended meanwhile is not lost.
+function cleanFile(st, file, kind) {
+  const buf = fs.readFileSync(file); let fd = null;
+  const put = (from, to) => {
+    const old = buf.toString('utf8', from, to), now = scrubAs(st, old, kind); if (now === old) return;
+    const bytes = Buffer.from(now, 'utf8'); if (bytes.length !== to - from) throw new Error(file + ' could not be cleaned');
+    if (fd === null) fd = fs.openSync(file, 'r+');
+    fs.writeSync(fd, bytes, 0, bytes.length, from);
+  };
+  try {
+    if (file.endsWith('.json')) put(0, buf.length);
+    else for (let at = 0, nl; (nl = buf.indexOf(10, at)) >= 0; at = nl + 1) put(at, nl);
+  } finally { if (fd !== null) fs.closeSync(fd); }
+}
+// The plan and the settings are inputs of the run, not a record of it; a session file is written by its owner.
+const INPUTS = /^(checklist|effective-config|run-config|coverage|journeys|browser-session-)/;
+function settle(runDir) {
+  const st = open(runDir); if (!st) return;
+  const walk = (dir, top) => {
+    for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+      const f = path.join(dir, e.name);
+      if (e.isDirectory()) { if (!top || e.name === 'evidence') walk(f, false); continue; }
+      if (!e.isFile() || (top && INPUTS.test(e.name)) || !(/\.json$/.test(e.name) || (top && /^(toolstream\.jsonl|journal(\..+)?\.ndjson)$/.test(e.name)))) continue;
+      try { cleanFile(st, f, e.name === 'toolstream.jsonl' ? 'toolstream' : 'record'); } catch (err) { if (err.code !== 'ENOENT') throw err; } // replaced meanwhile
+    }
+  };
+  walk(runDir, true);
+}
+// A value can be learned between the check and the append; the size of the list of fingerprints tells.
+function append(runDir, file, line, kind) {
+  const st = open(runDir), size = fs.statSync(st.file).size;
+  fs.appendFileSync(file, scrubAs(st, line.replace(/\n$/, ''), kind) + '\n');
+  if (fs.statSync(st.file).size !== size) cleanFile(open(runDir), file, kind);
 }
 
 module.exports = { learn, scrub };
 if (require.main === module) {
-  const [mode, runDir, ...rest] = process.argv.slice(2);
+  const [mode, runDir, ...rest] = process.argv.slice(2), stdin = () => fs.readFileSync(0, 'utf8');
   try {
-    if (mode === 'learn') learn(runDir, JSON.parse(fs.readFileSync(0, 'utf8')).filter((v) => typeof v === 'string'), 'secret');
-    else if (mode === 'scrub') process.stdout.write(scrub(runDir, fs.readFileSync(0, 'utf8'), rest[0] || 'other'));
-    else if (mode === 'args') process.stdout.write(rest.map((a) => scrub(runDir, a, 'other') + '\0').join(''));
-    else { process.stderr.write('usage: secrets.js learn|scrub|args <run-dir> ...\n'); process.exitCode = 2; }
+    if (mode === 'learn') learn(runDir, JSON.parse(stdin()).filter((v) => typeof v === 'string'), 'secret');
+    else if (mode === 'scrub') process.stdout.write(scrub(runDir, stdin(), rest[0] || 'other'));
+    else if (mode === 'args') process.stdout.write(scrubArgs(runDir, rest).map((a) => a + '\0').join(''));
+    else if (mode === 'append') append(runDir, rest[0], stdin(), rest[1]);
+    else if (mode === 'settle') settle(runDir);
+    else { process.stderr.write('usage: secrets.js learn|scrub|args|append|settle <run-dir> ...\n'); process.exitCode = 2; }
   } catch (e) { process.stderr.write('secrets: ' + e.message + '\n'); process.exitCode = 1; }
 }

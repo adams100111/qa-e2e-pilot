@@ -101,7 +101,7 @@ write_atomic() { # $1 = content, $2 = target
   # Values that were typed as secrets in this run never reach the bug log (scripts/browser/secrets.js).
   if [ -f "$RD/.browser-secrets" ]; then
     local lib="${BASH_SOURCE[0]%/*}" clean; [ "$lib" = "${BASH_SOURCE[0]}" ] && lib="."
-    clean="$(printf '%s' "$1" | node "$lib/../../../scripts/browser/secrets.js" scrub "$RD" other)" && [ -n "$clean" ] \
+    clean="$(printf '%s' "$1" | node "$lib/../../../scripts/browser/secrets.js" scrub "$RD" record)" && [ -n "$clean" ] \
       || die "bug-log: the entry could not be checked for secrets typed in this run, so it was not written"
     set -- "$clean" "$2"
   fi

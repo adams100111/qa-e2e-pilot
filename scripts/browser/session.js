@@ -55,7 +55,11 @@ class Session {
   save() {
     fs.mkdirSync(this.dir, { recursive: true });
     const tmp = this.file + '.tmp' + process.pid;
-    fs.writeFileSync(tmp, JSON.stringify(this.rec, null, 1) + '\n');
+    // A typed secret can stand in an address or a script. The page to open again is then the site itself.
+    const clean = (t) => (typeof t === 'string' ? scrub(this.dir, t, 'other') : t);
+    const page = (u) => { if (clean(u) === u) return u; try { return new URL(u).origin + '/'; } catch (e) { return ''; } };
+    const rec = Object.assign({}, this.rec, { url: page(this.rec.url), calls: this.rec.calls.map((c) => (c.payload === undefined ? c : Object.assign({}, c, { payload: clean(c.payload) }))), events: this.rec.events.map((e) => (e.url ? Object.assign({}, e, { url: page(e.url) }) : e)) });
+    fs.writeFileSync(tmp, JSON.stringify(rec, null, 1) + '\n');
     fs.renameSync(tmp, this.file);
   }
 
