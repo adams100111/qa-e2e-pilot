@@ -20,8 +20,9 @@
 #       capture-hook wrote it) -> NO-OP. This script NEVER overwrites a
 #       live-hook toolstream.
 #     - Else resolve a session log: $QA_SESSION_LOG if set, else the
-#       newest *.md under .playwright-mcp/ (the --output-dir every harness
-#       profile uses for `--save-session`).
+#       newest .playwright-mcp/session-*/session.md (where the server writes it;
+#       .playwright-mcp is the --output-dir every harness profile uses) or
+#       .playwright-mcp/*.md.
 #     - No session log resolvable -> NO-OP. qa-verify's honest
 #       no-toolstream degrade still applies — this is not an error.
 #     - Else: run session-to-toolstream.js on the resolved log and pipe
@@ -37,7 +38,7 @@
 #   QA_BASE          runs dir (default: .qa/runs) — same convention as
 #                     toolstream.sh/journal.sh/checkpoint.sh.
 #   QA_SESSION_LOG    explicit path to a session.md, overriding the
-#                     .playwright-mcp/*.md auto-discovery.
+#                     .playwright-mcp/ auto-discovery.
 #   QA_ENGINE         forwarded to toolstream.sh's own jq-vs-python3
 #                     auto-detect (this script itself needs neither jq nor
 #                     python3 — it only orchestrates node + toolstream.sh).
@@ -90,7 +91,7 @@ TOOLSTREAM_SH="${SCRIPT_DIR}/toolstream.sh"
 
 # resolve_session_log -> stdout the resolved session log path, or nothing
 # if none is resolvable. $QA_SESSION_LOG wins when set (and exists); else
-# the newest *.md under .playwright-mcp/ (mtime order, matches every
+# the newest session log under .playwright-mcp/ (mtime order, matches every
 # harness profile's --save-session --output-dir convention).
 resolve_session_log() {
   if [[ -n "${QA_SESSION_LOG:-}" ]]; then
@@ -102,7 +103,7 @@ resolve_session_log() {
   fi
   if [[ -d ".playwright-mcp" ]]; then
     local newest
-    newest="$(ls -t .playwright-mcp/*.md 2>/dev/null | head -1 || true)"
+    newest="$(ls -t .playwright-mcp/session-*/session.md .playwright-mcp/*.md 2>/dev/null | head -1 || true)"
     if [[ -n "$newest" && -f "$newest" ]]; then
       echo "$newest"
       return 0
