@@ -10,7 +10,8 @@
 //   notice:           string | null        what changed for a config with no browser.driver
 //   autoInstall:      boolean,
 //   agentBrowserPath: string               absolute, or "" when not set
-//   cdpEndpoint:      string | null        first drivers[] entry that attaches to a browser
+//   cdpEndpoint:      string | null        first drivers[] entry that attaches to a browser; an http,
+//                                          https, ws or wss URL
 //   attach:           boolean              that entry is also the first one, so runs use it by default
 // }
 // Throws on an invalid value, an unreadable or malformed file, and an unsafe QA_RUN_ID.
@@ -129,6 +130,20 @@ function presetEndpoint(preset) {
   return 'http://localhost:9222';
 }
 
+// It is passed to other programs as an argument, so only a URL will do. The same pattern is in
+// preflight.sh; change both together. The value is never shown: it can hold a password or a token.
+const CDP_URL = /^(https?|wss?):\/\/([^\s\/?#@]*@)?([A-Za-z0-9._-]+|\[[0-9A-Fa-f:.]+\])(:[0-9]+)?(\/[^\s?#@]*)?([?#]\S*)?$/;
+
+function checkEndpoints(drivers) {
+  if (!Array.isArray(drivers)) return;
+  drivers.forEach((entry, i) => {
+    if (!isObject(entry) || entry.cdpEndpoint == null || entry.cdpEndpoint === '') return;
+    if (typeof entry.cdpEndpoint !== 'string' || !CDP_URL.test(entry.cdpEndpoint)) {
+      throw new Error(`drivers[${i}].cdpEndpoint must be an http://, https://, ws:// or wss:// URL, with special characters in a password percent-encoded`);
+    }
+  });
+}
+
 function cdpEndpointOf(drivers) {
   if (!Array.isArray(drivers)) return null;
   for (const entry of drivers) {
@@ -162,6 +177,7 @@ function resolveDriver(projectDir, env = process.env) {
   }
 
   const drivers = config ? config.drivers : null;
+  checkEndpoints(drivers);
   const chosen = driver !== null ? { driver, source: 'config' } : driverFromEntries(drivers);
   return {
     driver: chosen.driver,

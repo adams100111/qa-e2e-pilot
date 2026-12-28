@@ -1,7 +1,8 @@
 'use strict';
-// processes.js — is a process recorded earlier still the same one?
+// processes.js — is a process recorded earlier still the same one, and who holds the install lock?
 
 const fs = require('fs');
+const path = require('path');
 const { spawnSync } = require('child_process');
 
 function signalReaches(target) {
@@ -47,4 +48,40 @@ function isSameGroup(pid, started) {
   return !started || !now || started === now;
 }
 
-module.exports = { startedAt, isSameProcess, isSameGroup, groupAlive };
+// The install lock is a directory with one file, named after its holder: holder-<token>.json, or
+// holder-<token>.<pid>~<start time>.json once that holder has started an install step. A step
+// begins by renaming that file and a lock is taken away by deleting it, each under the exact name
+// it was read with. So only one of two such changes can succeed, and none can hit a later holder.
+const HOLDER = /^holder-([\w-]+)(?:\.(\d+)~(.*))?\.json$/;
+
+// The holder's data with token, file, child and childStarted; null when there is none to read.
+function holderOf(lock) {
+  try {
+    for (const name of fs.readdirSync(lock)) {
+      const match = HOLDER.exec(name);
+      if (!match) continue;
+      const file = path.join(lock, name);
+      return {
+        ...JSON.parse(fs.readFileSync(file, 'utf8')), file, token: match[1],
+        child: Number(match[2]) || null, childStarted: decodeURIComponent(match[3] || ''),
+      };
+    }
+  } catch { /* it is changing hands */ }
+  return null;
+}
+
+// Makes this process the step of the lock held with `token`. False when somebody else holds it.
+function recordStep(lock, token) {
+  const holder = holderOf(lock);
+  if (!holder || holder.token !== token) return false;
+  const started = encodeURIComponent(startedAt(process.pid) || '');
+  try {
+    fs.renameSync(holder.file, path.join(lock, `holder-${token}.${process.pid}~${started}.json`));
+    return true;
+  } catch (err) {
+    if (err.code === 'ENOENT') return false;
+    throw err;
+  }
+}
+
+module.exports = { startedAt, isSameProcess, isSameGroup, groupAlive, holderOf, recordStep };
