@@ -187,7 +187,7 @@ async function main() {
   if (o.verb === 'browser_evaluate' && args.filename !== undefined) {
     let src;
     try { src = fs.readFileSync(args.filename, 'utf8'); } catch (e) { refuse('"filename" could not be read: ' + e.message); }
-    args = Object.assign({ function: src + (args.then ? '\n;' + args.then : '') }, args.target === undefined ? {} : { target: args.target });
+    args = Object.assign({ function: src + (args.then ? '\n' + args.then : '') }, args.target === undefined ? {} : { target: args.target });
   }
   const run = activeRun(), log = stepLog(run), bins = {};
   const session = (l) => {

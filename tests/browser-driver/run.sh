@@ -140,6 +140,12 @@ b browser_evaluate "{\"filename\":\"$ROOT/skills/detecting-interaction-ux/script
 b browser_evaluate "{\"filename\":\"$ROOT/skills/detecting-interaction-ux/scripts/overlay-stack.js\",\"then\":\"localStorage.setItem('a','b')\"}" >/dev/null; check "a write after the file is refused" "$?" 2
 b browser_evaluate '{"filename":"/nope.js"}' >/dev/null; check "a missing file is an error" "$?" 2
 
+WP="$(jq -cn --arg f "$ROOT/skills/probing-apis-through-browser/scripts/backend-probe.js" '{filename:$f,then:"return await probe({\"url\":\"/api/x\",\"method\":\"POST\",\"allowWrite\":true});"}')"
+b browser_evaluate "$WP" >/dev/null; check "a write probe is refused where writes are not allowed" "$?" 2
+fresh '{"baseUrl":"http://app.test","environment":"local","allowApiWrites":true,"seedableEnvMarker":"E2E_DB","browser":{"driver":"both"}}'; b browser_navigate '{"url":"http://app.test/1"}' >/dev/null
+b browser_evaluate "$WP" >/dev/null; check "the sanctioned write probe is admitted on a disposable environment" "$?" 0
+b browser_evaluate '{"function":"() => fetch(\"/x\",{method:\"POST\"})"}' >/dev/null; check "any other write is still refused there" "$?" 2
+
 # --- typed secrets -----------------------------------------------------------
 fresh; b browser_navigate '{"url":"http://app.test/1"}' >/dev/null
 echo '{"@e18":{"type":"password"},"#otp":{"autocomplete":"one-time-code"}}' > "$FAKE_AB_DIR/attrs.json"
