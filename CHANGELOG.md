@@ -33,8 +33,11 @@ Design in [ADR-0038](./docs/adr/0038-browser-driver-layer.md).
 
 - The Playwright MCP server for Codex, Pi and opencode is pinned to 0.0.88 and uses Playwright's own
   Chromium, so Google Chrome is not needed. Add `"--browser", "chromium"` to an existing entry.
-- Only the part of a Playwright session log that was written during a run counts for it. A log from an
-  earlier run, or from another run on the same server, used to make a run without capture look verified.
+- Only the part of a Playwright session log that was written while a run was active counts for it. A log
+  from an earlier run, or from another run on the same server, used to make a run without capture look
+  verified. The active run is the one that wrote to its journal last, so when two runs work at the same
+  time on one server, a call can still go to the other one until the run journals again. A run that is
+  in progress during the update loses the calls it made before it.
 - A `cdpEndpoint` must be an http(s) or ws(s) URL, or `host:port`, which is read as http. Pre-flight
   stops for anything else and never prints a login or token in it.
 - During a run on Claude Code, a raw `agent-browser` shell command is refused. Use `browser.sh`.
