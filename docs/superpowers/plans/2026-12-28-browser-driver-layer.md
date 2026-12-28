@@ -2,7 +2,7 @@
 
 > For agentic workers: implement with `sdd-lanes:sdd-lanes` (plan-lite format), tests first.
 
-**Status:** waiting for approval. No product code is written yet.
+**Status:** approved 2026-12-28 (both recommendations below accepted). Merge waits for a separate OK.
 
 **Goal:** the engine drives either agent-browser or Playwright, chosen in config. agent-browser is
 used wherever it can do the job, and Playwright covers the rest. A configured driver that is missing
@@ -148,13 +148,35 @@ validators and suite coverage. Then push, open the PR, and wait for the OK to me
 No gate is loosened, and no new verdict or evidence kind is added. Existing Playwright fixtures must
 pass unchanged.
 
-## Decisions needed
+## Decisions (approved)
 
-1. **Existing projects.** Bootstrap wrote `"server": "playwright"` into every config, so it does not
-   show a choice. Recommended: a config with no `browser` key and an untouched bootstrap entry moves to
-   `both`, with a pre-flight line saying so; an edited entry stays on Playwright. The alternative is
-   that every existing project stays on Playwright until someone sets `browser.driver`.
-2. **Parallel lanes.** "One session per run" fits sequential runs. The ship profile runs up to three
-   read-only lanes, and each needs its own sign-in. Recommended: allow extra sessions named from the
-   run id, limited by the free session slots, all closed by the run. The alternative is one session
-   and no parallel lanes with agent-browser, which makes ship runs slower.
+1. A config with no `browser` key whose `drivers[]` is absent, empty or exactly the bootstrap entry
+   (`{id:"managed", server:"playwright"|"playwright-qa", preset:"managed"}`, no other key) resolves to
+   `both`, with a pre-flight notice. Any edited entry resolves to `playwright`. The file is not rewritten.
+2. Parallel read-only lanes get their own sessions, named from the run id, limited by the free session
+   slots, all closed by the run. `close --all` is never used.
+3. The agent gets the short output; the full evidence goes to the recorder. Playwright's MCP tools are
+   used only when Playwright is the chosen driver.
+
+## Interfaces (fixed before the lanes start)
+
+`scripts/browser.sh` runs `scripts/browser/cli.js` (node, no dependencies).
+
+- `browser.sh <capability> [json|-] [--lane <name>]`: exit 0 ok, 1 the act failed, 2 refused by a rule or gate,
+  3 no free session slot, 4 driver unavailable.
+- `browser.sh open-session [--state <storageState.json>] [--lane <name>]`, `close-run`, `save-state --out <file>`,
+  `session-log`, `driver`, `ensure`.
+- `scripts/browser/config.js` exports `resolveDriver(projectDir, env)` returning
+  `{driver, source: "config"|"bootstrap-default"|"default"|"edited-drivers", notice, autoInstall,
+  agentBrowserPath, cdpEndpoint}`; an unknown `browser.driver` throws. Reads the run's
+  `effective-config.json` first when a run is active, then `.qa/config.json`.
+- `scripts/browser/install.js` exports `findAgentBrowser(cfg, env)` (config path, then PATH, then the kit copy;
+  returns `{path, version, source, env}` or `null`), `findChromium(env, {headed})`, `playwrightMcp(env)`
+  (returns the argv that starts the pinned MCP) and `ensure(cfg, env, {need})`. Pins: `agent-browser@0.45.1`,
+  `@playwright/mcp@0.0.88`. Kit directory: `${QA_BROWSER_HOME:-$HOME/.local/share/qa-e2e-pilot/browser}`.
+- Tool name on recorded events: `agent-browser__browser_<verb>`; a Playwright fallback act records
+  `playwright__browser_<verb>`.
+- Session registry: `.qa/runs/<run-id>/browser-sessions.json`. Session name:
+  `qa-<run-id, trimmed>-<hash of project path and run id>[-<lane>]`.
+- Independent log: each agent-browser reply carries `recorded.seq`, the step number in the daemon's own log.
+  The command keeps the numbers it caused. A daemon step with any other number is an act made outside it.
