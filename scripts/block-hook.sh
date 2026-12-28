@@ -155,11 +155,12 @@ raw_browser_gate() {
   [[ -z "$run_id" ]] && return 0
   case "$run_id" in */*|*\\*|*..*|-*) return 0 ;; esac
   tsf=".qa/runs/${run_id}/toolstream.jsonl"
-  grep -q '"tool":"agent-browser__browser_' "$tsf" 2>/dev/null || return 0
   # Same live-run rule as the load-window gate: a finished run must not gate later work.
   local stale_min="${QA_LOAD_WINDOW_STALE_MIN:-120}"
   [[ "$stale_min" =~ ^[0-9]+$ ]] || stale_min=120
-  [[ -n "$(find "$tsf" -mmin "-${stale_min}" 2>/dev/null)" ]] || return 0
+  [[ -n "$(find ".qa/runs/${run_id}" -maxdepth 1 -type f -mmin "-${stale_min}" 2>/dev/null | head -n 1)" ]] || return 0
+  # A run on Playwright records through its own tools; from the first act the recorded tool says which it is.
+  if grep -q '"tool":"mcp__[^"]*browser_' "$tsf" 2>/dev/null && ! grep -q '"tool":"agent-browser__browser_' "$tsf" 2>/dev/null; then return 0; fi
   has_node || { warn "node not available, cannot read the command, fail-open (allow)"; return 0; }
   if has_jq; then
     command="$(jq -r '.command // empty' <<< "$1" 2>/dev/null)"
@@ -168,7 +169,8 @@ raw_browser_gate() {
   fi
   printf '%s' "$command" | node "${ROOT}/scripts/browser/raw-command.js" 2>/dev/null
   # Exit 1 is the script's own answer; a crash must not deny, so it is confirmed to load first.
-  if [[ "${PIPESTATUS[1]}" -eq 1 ]] && node -e 'require(process.argv[1])' "${ROOT}/scripts/browser/raw-command.js" 2>/dev/null; then
+  if [[ "${PIPESTATUS[1]}" -eq 1 ]] && node -e 'require(process.argv[1])' "${ROOT}/scripts/browser/raw-command.js" 2>/dev/null \
+    && node -e 'let d="both"; try { d = require(process.argv[1]).resolveDriver(".", process.env).driver } catch (e) {} process.exit(d === "playwright" ? 1 : 0)' "${ROOT}/scripts/browser/config.js" 2>/dev/null; then
     deny "a QA run is driving the browser, and a direct agent-browser call is not recorded or checked. Use scripts/browser.sh with the capability name (for example browser_click). To look something up, agent-browser skills and --help are allowed"
   fi
   return 0
@@ -276,15 +278,16 @@ print(d.get("function") or d.get("code") or d.get("expression") or "")
   # fail-open contract forbids). The try/catch + exit-2-on-error makes a
   # crash unambiguous: 0 = allow, 1 = deny, 2 (or anything else) = fail open.
   local rc
-  QA_BLOCK_HOOK_PAYLOAD="$payload" node -e '
+  # On stdin: a payload over the system's size limit for one variable would make node fail to start.
+  printf '%s' "$payload" | node -e '
     try {
       const { mutates } = require(process.argv[1]);
-      process.exit(mutates(process.env.QA_BLOCK_HOOK_PAYLOAD) ? 1 : 0);
+      process.exit(mutates(require("fs").readFileSync(0, "utf8")) ? 1 : 0);
     } catch (e) {
       process.exit(2);
     }
   ' "$MUTATES_JS" 2>/dev/null
-  rc=$?
+  rc=${PIPESTATUS[1]}
 
   if [[ $rc -eq 1 ]]; then
     # The ONE mutating evaluate that can be admitted: the sanctioned recorded

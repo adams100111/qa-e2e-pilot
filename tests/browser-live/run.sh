@@ -38,6 +38,9 @@ b browser_tabs "{\"action\":\"new\",\"url\":\"$U/two\"}" >/dev/null; check "a ne
 b browser_tabs '{"action":"select","index":0}' >/dev/null; check "back to the first tab" "$(ev 'location.pathname')" '"/"'
 b browser_tabs '{"action":"close","index":1}' >/dev/null
 
+ev 'async () => { for (let i = 0; i < 13; i++) await Promise.all([...Array(100)].map((_, j) => fetch("/n" + i + "-" + j))); }' >/dev/null
+b browser_navigate "{\"url\":\"$U/\"}" >/dev/null; ev 'async () => { await fetch("/fail"); }' >/dev/null
+contains "a failure after 1,300 requests is still seen" "$(b browser_network_requests '{}')" "/fail => [503]"
 UX="$(b browser_evaluate "{\"filename\":\"$SK/detecting-visual-ux/scripts/ux-detectors.js\"}" | head -1)"
 check "visual detectors return findings" "$(jq -r 'type' <<< "$UX" 2>/dev/null)" "array"
 contains "the low contrast text is found" "$UX" '"contrast"'
@@ -70,7 +73,7 @@ if [[ "${QA_BROWSER_LIVE_PLAYWRIGHT:-}" == 1 ]]; then
 fi
 
 # the independent step log
-b close-run >/dev/null; cfg true; b browser_navigate "{\"url\":\"$U/\"}" >/dev/null; b browser_click '{"target":"#later"}' >/dev/null; b browser_type '{"target":"#pw","text":"s3cr3t-typed"}' >/dev/null
+b close-run >/dev/null; cfg true; b browser_navigate "{\"url\":\"$U/\"}" >/dev/null; b browser_click '{"target":"#later"}' >/dev/null; REF="$(b browser_snapshot '{"target":"form"}' | sed -n 's/.*"Password".*ref=\(e[0-9]*\).*/\1/p')"; b browser_type "{\"target\":\"$REF\",\"text\":\"s3cr3t-typed\"}" >/dev/null
 mut() { node "$SK/driving-browser-qa/scripts/parse-session-log.js" "$(b session-log | jq -r .path)" | jq -r '[.[]|select(.mutating and .class!="human-path")]|length'; }
 check "own acts are all accounted for" "$(mut)" "0"
 "$AB" --session "$S" click '#later' >/dev/null 2>&1; check "an act made around the command is caught" "$(mut)" "1"

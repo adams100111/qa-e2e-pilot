@@ -26,18 +26,19 @@ if (!S[name]) {
 }
 const s = S[name];
 const NAMES = { open: 'navigate', eval: 'evaluate', select: 'select', tab: 'tab_new' };
-const step = (label, ok) => { s.seq++; s.steps.push({ command: label, ok: ok !== false, requests: 0, saved: false, seq: s.seq, url: s.url }); return { seq: s.seq }; };
+const names = rd('names.json', {}); // a ref is logged under the element's own name, as the real daemon does
+const step = (raw, ok) => { const label = raw.replace(/@e\d+/g, (r) => names[r] || r); s.seq++; s.steps.push({ command: label, ok: ok !== false, requests: 0, saved: false, seq: s.seq, url: s.url }); return { seq: s.seq }; };
 const lc = { lifecycle: { launched: false, reused: true } };
 const ok = (data, label) => out({ success: true, data: Object.assign({}, lc, data), error: null, recorded: label === null ? undefined : step(label) });
 const bad = (error, label) => out({ success: false, data: null, error, recorded: step(label, false) }, 1);
-const fail = rd('fail.json', {}); if (fail[cmd]) bad(fail[cmd], cmd);
+const fail = rd('fail.json', {}); if (fail[cmd]) bad(fail[cmd], cmd); if (rd('failsel.json', null) && rest.includes(rd('failsel.json', null))) bad('not found', cmd);
 const attrs = rd('attrs.json', {});
 const ops = rest.filter((x) => x !== '--');
 switch (cmd) {
   case 'open': s.url = ops[0]; s.nav++; ok({ title: 'Fix', url: s.url }, 'navigate ' + s.url); break;
   case 'eval': { const r = rd('eval.json', { result: null }); ok({ origin: s.url, result: r.result }, 'evaluate'); break; }
   case 'network':
-    if (rest[0] === 'requests') { const all = rd('requests.json', []); ok({ requests: all.slice(0, fs.existsSync(F('requests.count')) ? +fs.readFileSync(F('requests.count'), 'utf8') : all.length) }, null); }
+    if (rest[0] === 'requests') { const all = rd('requests.json', []).slice(-1000); if (fs.existsSync(F('requests.next'))) fs.renameSync(F('requests.next'), F('requests.json')); ok({ requests: all.slice(0, fs.existsSync(F('requests.count')) ? +fs.readFileSync(F('requests.count'), 'utf8') : all.length) }, null); }
     ok(rd('request-detail.json', {}), null); break;
   case 'console': ok({ messages: rd('console.json', []) }, 'console'); break;
   case 'errors': ok({ errors: rd('errors.json', []) }, 'errors'); break;
@@ -50,11 +51,12 @@ switch (cmd) {
     const rows = JSON.parse(stdin).map((c) => {
       // real batch rows carry no step number, though each command is in the step log
       if (c[0] === 'get') { step('getattribute ' + c[2]); return { command: c, success: true, error: null, result: { value: (attrs[c[2]] || {})[c[3]] || null } }; }
+      if (rd('failsel.json', null) === c[1]) { step(c[0] + ' ' + c[1], false); return { command: c, success: false, error: 'not found', result: null }; }
       step(c[0] + ' ' + (c[1] || '')); return { command: c, success: true, error: null, result: {} };
     }); save(); process.stdout.write(JSON.stringify(rows) + '\n'); process.exit(0);
   }
   case 'screenshot': { const p = ops.filter((x) => !x.startsWith('--')).pop(); fs.writeFileSync(p, 'PNG' + s.seq + Math.random()); ok({ path: p }, 'screenshot'); break; }
-  case 'dialog': if (rest[0] === 'status') ok({ hasDialog: fs.existsSync(F('dialog')), message: 'Delete it?', type: 'confirm' }, 'dialog'); try { fs.unlinkSync(F('dialog')); } catch (e) {} ok({}, 'dialog'); break;
+  case 'dialog': if (rest[0] !== 'status' && fs.existsSync(F('nodialog'))) bad('No dialog is open', 'dialog'); if (rest[0] === 'status') ok({ hasDialog: fs.existsSync(F('dialog')), message: 'Delete it?', type: 'confirm' }, 'dialog'); try { fs.unlinkSync(F('dialog')); } catch (e) {} ok({}, 'dialog'); break;
   case 'flow': out({ success: true, data: { steps: s.steps }, error: null }); break;
   case 'state': { const p = rest[1] + (fs.existsSync(F('encrypt')) ? '.enc' : ''); fs.writeFileSync(p, '{}'); ok({ path: p }, null); break; }
   case 'tab': if (!rest[0] || rest[0] === 'list') ok({ tabs: [{ active: false, tabId: 't1', url: 'http://a/', title: 'A' }, { active: true, tabId: 't4', url: s.url, title: 'B' }] }, 'tab_list'); ok({}, 'tab_new'); break;

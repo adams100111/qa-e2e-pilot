@@ -13,7 +13,7 @@ WORK="$(mktemp -d)"; trap 'rm -rf "$WORK"' EXIT
 export HOME="$WORK/home" FAKE_AB_DIR="$WORK/fake" QA_BROWSER_SETTLE_MS=0
 unset AGENT_BROWSER_SESSION QA_RUN_ID QA_BROWSER_LANE 2>/dev/null || true
 mkdir -p "$HOME" "$WORK/bin"; ln -s "$HERE/fake-agent-browser.js" "$WORK/bin/agent-browser"
-export QA_BROWSER_BIN="$WORK/bin/agent-browser"
+export QA_BROWSER_TEST=1 QA_BROWSER_BIN="$WORK/bin/agent-browser"
 
 fresh() { # a new project with an active run r1
   rm -rf "$WORK/p" "$FAKE_AB_DIR"; mkdir -p "$WORK/p/.qa/runs/r1" "$FAKE_AB_DIR"
@@ -246,5 +246,57 @@ OUT="$(b browser_click '{"target":"#a"}')"; check "playwright mode refuses the c
 fresh '{"baseUrl":"http://app.test","browser":{"driver":"agent-browser"}}'; b browser_navigate '{"url":"http://app.test/1"}' >/dev/null
 OUT="$(b browser_drop '{"target":"#d","paths":["/x"]}')"; check "an external drop without Playwright exits 4" "$?" 4; contains "and names the setting" "$OUT" 'browser.driver'
 contains "driver prints the choice" "$(b driver)" '"driver":"agent-browser"'
+
+# --- review findings -----------------------------------------------------------
+Z="$WORK/p/.qa/runs/r1"
+reqs() { jq -cn --argjson a "$1" --argjson b "$2" '[range($a;$b)|{method:"GET",url:"http://app.test/\(.)",status:200,resourceType:"Fetch",requestId:"Q\(.)"}]'; }
+fresh; reqs 0 1300 > "$FAKE_AB_DIR/requests.json"; b browser_navigate '{"url":"http://app.test/1"}' >/dev/null
+{ reqs 1 1300; echo '[{"method":"GET","url":"http://app.test/bad","status":503,"resourceType":"Fetch","requestId":"NEW"}]'; } | jq -sc add > "$FAKE_AB_DIR/requests.json"
+OUT="$(b browser_network_requests '{}')"; contains "a failure is seen once the request list is full" "$OUT" "/bad => [503]"
+IDX="$(grep /bad <<< "$OUT" | cut -d. -f1)"; b browser_network_request "{\"index\":$IDX}" >/dev/null; check "its number still finds it" "$(calls 'select(.cmd=="network" and .rest[0]=="request").rest[1]' | tail -1)" "NEW"
+fresh; b browser_navigate '{"url":"http://app.test/1"}' >/dev/null
+echo '[{"method":"GET","url":"http://app.test/a","status":200,"resourceType":"Fetch","requestId":"A"}]' > "$FAKE_AB_DIR/requests.json"
+jq -c '. + [{"method":"GET","url":"http://app.test/race","status":500,"resourceType":"Fetch","requestId":"B"}]' "$FAKE_AB_DIR/requests.json" > "$FAKE_AB_DIR/requests.next"
+b browser_network_requests '{}' >/dev/null; OUT="$(b browser_navigate '{"url":"http://app.test/2"}')"
+check "a failure that lands during a read is recorded later" "$(TS | jq -r 'select(.observed.network[0].status==500).observed.network[0].url' | head -1)" "http://app.test/race"
+contains "and shown when the page is left" "$OUT" "/race => [500]"
+fresh; b browser_navigate '{"url":"http://app.test/1"}' >/dev/null; echo '[{"text":"boom-late","url":"http://app.test/a.js","line":3}]' > "$FAKE_AB_DIR/errors.json"
+b browser_navigate '{"url":"http://app.test/2"}' >/dev/null; contains "a late page error is recorded before the page is left" "$(TS)" "boom-late"
+
+fresh; b browser_navigate '{"url":"http://app.test/1"}' >/dev/null
+PAD="$(head -c 140000 /dev/zero | tr '\0' x)"; bin "$(jq -Rs '{function:("/*"+.+"*/ () => fetch(\"/x\",{method:\"POST\"})")}' <<< "$PAD")" browser_evaluate - >/dev/null; check "an oversized payload is refused" "$?" 2
+CLAUDE_PLUGIN_ROOT=/nonexistent b browser_evaluate '{"function":"() => fetch(\"/x\",{method:\"POST\"})"}' >/dev/null; check "the gate cannot be pointed elsewhere" "$?" 2
+N="$(TS | wc -l)"; CLAUDE_PLUGIN_ROOT=/nonexistent b browser_click '{"target":"#a"}' >/dev/null; check "nor can the recorder" "$(TS | wc -l)" "$((N+1))"
+chmod a-w "$Z/toolstream.jsonl"; OUT="$(b browser_click '{"target":"#a"}')"; RC=$?; chmod u+w "$Z/toolstream.jsonl"
+if [[ "$(id -u)" -ne 0 ]]; then check "an act that cannot be recorded is an error" "$RC" 1; contains "and says so" "$OUT" "could not be recorded"; fi
+fresh '{"browser":{"driver":"agent-browser","autoInstall":false,"agentBrowserPath":"/nowhere/agent-browser"}}' # no real browser is reachable
+rm -rf "$FAKE_AB_DIR"/calls.ndjson; OUT="$(QA_BROWSER_TEST=0 b browser_navigate '{"url":"http://app.test/1"}')"; check "a replacement driver binary is for the suites only" "$?" 4; check "and is never run" "$(calls .cmd)" ""
+
+fresh; b browser_navigate '{"url":"http://app.test/1"}' >/dev/null
+echo '{"@e8":"PIN"}' > "$FAKE_AB_DIR/names.json"; echo '{"@e8":{"type":"password"}}' > "$FAKE_AB_DIR/attrs.json"; b browser_type '{"target":"@e8","text":"4711x"}' >/dev/null
+check "a password typed by ref is our own act in the step log" "$(node "$ROOT/skills/driving-browser-qa/scripts/parse-session-log.js" "$WORK/p/$(b session-log | jq -r .path)" | jq '[.[]|select(.mutating and .class!="human-path")]|length')" "0"
+echo '{"dialog":"cannot say"}' > "$FAKE_AB_DIR/fail.json"; OUT="$(b browser_click '{"target":"#once"}')"; check "an act that was done is not reported as failed" "$?" 0
+contains "it says not to repeat it" "$OUT" "do not repeat"; check "and it is recorded" "$(last .args.target)" "#once"; rm "$FAKE_AB_DIR/fail.json"
+echo '"#two"' > "$FAKE_AB_DIR/failsel.json"; b browser_fill_form '{"fields":[{"name":"one","target":"#one","value":"1"},{"name":"two","target":"#two","value":"2"}]}' >/dev/null; check "a form that fails half way is an error" "$?" 1
+check "the part that was filled is recorded" "$(last '.args.fields|map(.name)|join(",")')" "one"; rm "$FAKE_AB_DIR/failsel.json"
+touch "$FAKE_AB_DIR/dialog"; b browser_click '{"target":"#d"}' >/dev/null; rm -f "$FAKE_AB_DIR/dialog"; touch "$FAKE_AB_DIR/nodialog"; b browser_handle_dialog '{"accept":true}' >/dev/null
+b browser_click '{"target":"#next"}' >/dev/null; check "a dialog that closed by itself does not block the run" "$?" 0
+
+echo '[{"method":"POST","url":"http://app.test/login?token=tok999","status":200,"resourceType":"Fetch","requestId":"L"}]' > "$FAKE_AB_DIR/requests.json"
+echo '{"status":200,"postData":"{\"user\":\"ann\",\"password\":\"hunter2pw\"}","responseBody":"{\"access_token\":\"acc777\",\"name\":\"Ann\"}"}' > "$FAKE_AB_DIR/request-detail.json"
+OUT="$(b browser_network_requests '{"all":true}'; b browser_network_request '{"index":1}')"
+for x in hunter2pw acc777 tok999; do not_contains "secret stays out of requests: $x" "$OUT$(cat "$Z"/*.json*)" "$x"; done; contains "the rest of the body stays" "$OUT" '"name":"Ann"'
+b browser_navigate '{"url":"http://app.test/s?q=1&password=getpw1"}' >/dev/null; not_contains "nor in the session record" "$(cat "$Z"/browser-*.json)" "getpw1"
+
+fresh; b browser_navigate '{"url":"http://app.test/1"}' >/dev/null
+for i in 1 2 3 4; do b browser_evaluate '{"function":"() => 1"}' >/dev/null & b browser_take_screenshot "{\"filename\":\"s$i.png\"}" >/dev/null & done; wait
+check "calls at the same time keep one correct record" "$(node "$ROOT/skills/driving-browser-qa/scripts/parse-session-log.js" "$WORK/p/$(b session-log | jq -r .path)" | jq '[.[]|select(.mutating)]|length')" "0"
+echo '{}' > "$FAKE_AB_DIR/sessions.json"; b browser_click '{"target":"#a"}' >/dev/null
+contains "a lost session leaves a gap in the step log" "$(node "$ROOT/skills/driving-browser-qa/scripts/parse-session-log.js" "$WORK/p/$(b session-log | jq -r .path)")" "has a gap"
+mkdir -p "$WORK/p/sub"; OUT="$(cd "$WORK/p/sub" && bash "$B" browser_click '{"target":"#a"}' 2>&1)"; check "another directory is refused" "$?" 2; contains "and the right one named" "$OUT" "$WORK/p"
+b browser_navigate '{"url":"http://app.test/1"}' --lane x1 >/dev/null; echo 'broken' > "$Z/browser-session-a0.json"; b close-run >/dev/null; check "close-run reports a lane it could not close" "$?" 1
+check "and still closes the others" "$(jq -r 'length' "$FAKE_AB_DIR/sessions.json")" "0"; rm "$Z/browser-session-a0.json"
+fresh '{"browser":{"driver":"both"},"drivers":[{"id":"mine","cdpEndpoint":"http://localhost:9333"}]}'; echo '{}' > "$WORK/p/admin.json"
+b open-session --state admin.json >/dev/null; check "a saved sign-in is not silently ignored on a person's own browser" "$?" 2
 
 echo; echo "browser-driver: $PASS passed, $FAIL failed"; [[ "$FAIL" -eq 0 ]]

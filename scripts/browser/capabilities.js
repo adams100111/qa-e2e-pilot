@@ -65,6 +65,53 @@ function script(src, sel) {
 
 const sleep = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 
+// Values of password-like keys never leave this process: not in a URL, a request body or a reply.
+const SECRET_KEY = new RegExp(SECRET_FIELD.source + '|^(authorization|bearer|jwt|sid|session_?id|signature|sig)$', 'i');
+function maskPairs(text) {
+  return String(text).replace(/([?&;#]|^)([^=&?#\s"'{}]{1,64})=([^&\s"'#]*)/g, (m, sep, k, v) => {
+    let key = k; try { key = decodeURIComponent(k); } catch (e) { /* as written */ }
+    return v && SECRET_KEY.test(key) ? sep + k + '=<redacted>' : m;
+  });
+}
+const maskUrl = (u) => (/[?#]/.test(String(u)) ? maskPairs(u) : String(u));
+function maskBody(body) {
+  if (body === undefined || body === null) return '';
+  const walk = (v) => {
+    if (Array.isArray(v)) return v.map(walk);
+    if (!v || typeof v !== 'object') return v;
+    const o = {};
+    for (const k of Object.keys(v)) o[k] = SECRET_KEY.test(k) && v[k] !== null && typeof v[k] !== 'object' && typeof v[k] !== 'boolean' ? '<redacted>' : walk(v[k]);
+    return o;
+  };
+  if (typeof body !== 'string') return JSON.stringify(walk(body));
+  try { const v = JSON.parse(body); if (v && typeof v === 'object') return JSON.stringify(walk(v)); } catch (e) { /* not JSON */ }
+  // form data, multipart fields, or JSON that was cut off
+  return maskPairs(body)
+    .replace(/(name="([^"]+)"\r?\n(?:[^\r\n]+\r?\n)*\r?\n)([^\r\n]*)/g, (m, head, k) => (SECRET_KEY.test(k) ? head + '<redacted>' : m))
+    .replace(/("([^"\\]{1,64})"\s*:\s*")((?:[^"\\]|\\.)*)/g, (m, head, k) => (SECRET_KEY.test(k) ? head + '<redacted>' : m));
+}
+
+// A place in the request list. agent-browser keeps the newest 1,000 requests, so a position alone would
+// point past everything new once the list is full: the last request's own id is kept, and how many
+// rows carried it (a redirect adds a row with the same id).
+function mark(list) {
+  if (!list.length) return null;
+  const id = list[list.length - 1].requestId;
+  return { id, n: list.filter((r) => r.requestId === id).length };
+}
+function startOf(list, m) {
+  if (!m) return 0;
+  let seen = 0;
+  for (let i = 0; i < list.length; i++) if (list[i].requestId === m.id && ++seen === m.n) return i + 1;
+  return 0; // pushed out of the list: show everything rather than miss something
+}
+const failKey = (r) => [r.requestId, r.status, r.error ? 'x' : '', r.url].join(' ');
+// Failed requests on this page that no recorded read has shown yet.
+function unseenFailures(s, list) {
+  const seen = new Set(s.rec.failSeen || []);
+  return list.slice(startOf(list, s.rec.marks.net)).filter((r) => (r.error || r.status >= 400) && !seen.has(failKey(r)));
+}
+
 function requests(s) {
   const r = s.send(['network', 'requests']);
   return (r.data && Array.isArray(r.data.requests)) ? r.data.requests : [];
@@ -84,36 +131,45 @@ function settle(s, reply) {
   if (max > 0) {
     let quiet = 0;
     while (Date.now() < until && quiet < 2) {
-      const pending = requests(s).slice(s.rec.marks.act || 0).filter((r) => r.status === undefined && !r.error && /^(document|xhr|fetch)$/i.test(r.resourceType || ''));
+      const pending = ((l) => l.slice(startOf(l, s.rec.marks.act)))(requests(s)).filter((r) => r.status === undefined && !r.error && /^(document|xhr|fetch)$/i.test(r.resourceType || ''));
       quiet = pending.length ? 0 : quiet + 1;
       if (quiet < 2) sleep(80);
     }
     if (quiet < 2) notes.push('Some requests were still running after ' + max + ' ms. Wait for the expected text before reading the result.');
   }
-  const url = (s.send(['get', 'url']).data || {}).url;
+  const url = maskUrl((s.send(['get', 'url']).data || {}).url || '');
   if (url && url !== s.rec.url) { s.rec.url = url; notes.push('Page: ' + url); }
   if (reply && reply.warning) notes.push(String(reply.warning));
   return notes;
 }
-function act(s, args) {
-  s.rec.marks.act = requests(s).length;
-  const r = s.send(args);
-  return ['Done'].concat(settle(s, r)).join('\n');
+// Once an act was sent it happened, and it is recorded, even when the page cannot be read right after.
+function after(s, first, reply) {
+  let notes;
+  try { notes = settle(s, reply); } catch (e) { notes = ['It was done, but the page could not be read afterwards (' + e.message + '). Look at the page before going on, and do not repeat the act.']; }
+  return [first].concat(notes).join('\n');
 }
+function act(s, args) {
+  s.rec.marks.act = mark(requests(s));
+  return after(s, 'Done', s.send(args));
+}
+// Part of a form was filled before a field failed: keep what was done so it can be recorded.
+function partly(e, done) { const err = new DriverError(e.message, e.exit); err.done = done; return err; }
 
-const listLine = (r, i) => (i + 1) + '. [' + r.method + '] ' + r.url + ' => ' + (r.error ? '[FAILED] ' + r.error : '[' + (r.status === undefined ? 'pending' : r.status) + ']');
+const listLine = (r, i) => (i + 1) + '. [' + r.method + '] ' + maskUrl(r.url) + ' => ' + (r.error ? '[FAILED] ' + r.error : '[' + (r.status === undefined ? 'pending' : r.status) + ']');
 
 const caps = {
   browser_navigate(s, a) {
     const url = str(a.url, 'url');
     if (!/^(https?:|about:|data:|file:)/i.test(url)) refuse('"url" must be a full address, such as http://localhost:3000/');
-    if (s.rec.open) s.rec.marks = { net: requests(s).length, console: count(s, 'console', 'messages'), errors: count(s, 'errors', 'errors') };
+    if (s.rec.open) s.rec.marks = { net: mark(requests(s)), console: count(s, 'console', 'messages'), errors: count(s, 'errors', 'errors') };
+    s.rec.failSeen = []; s.rec.errSeen = 0;
     const r = s.open(url);
+    s.rec.url = maskUrl(s.rec.url);
     return 'Page: ' + s.rec.url + '\nTitle: ' + ((r.data && r.data.title) || '');
   },
   browser_navigate_back(s) {
     s.send(['back']);
-    s.rec.url = (s.send(['get', 'url']).data || {}).url || s.rec.url;
+    s.rec.url = maskUrl((s.send(['get', 'url']).data || {}).url || s.rec.url);
     return 'Page: ' + s.rec.url;
   },
   browser_snapshot(s, a) {
@@ -137,16 +193,18 @@ const caps = {
     const sel = target(a), v = value(a, 'text');
     if (fieldIsSecret(s, sel)) v.secret = true;
     if (v.secret) a.__secret = true;
-    s.rec.marks.act = requests(s).length;
+    s.rec.marks.act = mark(requests(s));
     putText(s, a.slowly ? 'type' : 'fill', sel, v);
-    if (a.submit) s.send(['press', '--', 'Enter'].filter((x) => x !== '--'));
-    return ['Done'].concat(settle(s)).join('\n');
+    let r;
+    if (a.submit) { try { r = s.send(['press', 'Enter']); } catch (e) { throw partly(e, Object.assign({}, a, { submit: false })); } }
+    return after(s, 'Done', r);
   },
   browser_fill_form(s, a) {
     if (!Array.isArray(a.fields) || !a.fields.length) refuse('"fields" must be a list');
     const plan = a.fields.map((f) => ({ f, sel: target(f), v: value(f, 'value'), type: f.type || 'textbox' }));
-    s.rec.marks.act = requests(s).length;
-    for (const p of plan) {
+    s.rec.marks.act = mark(requests(s));
+    const filled = [];
+    for (const p of plan) { try {
       if (p.type === 'checkbox' || p.type === 'radio') s.send([/^(true|1|on|yes|checked)$/i.test(p.v.text) ? 'check' : 'uncheck', p.sel]);
       else if (p.type === 'combobox') s.send(['select', '--', p.sel, p.v.text]);
       else {
@@ -154,8 +212,13 @@ const caps = {
         if (p.v.secret) p.f.__secret = true;
         putText(s, 'fill', p.sel, p.v);
       }
-    }
-    return ['Filled ' + plan.length + ' field(s)'].concat(settle(s)).join('\n');
+      filled.push(p.f);
+    } catch (e) {
+      if (!filled.length) throw e;
+      e.message = 'field ' + (filled.length + 1) + ' (' + (p.f.name || p.sel) + ') failed: ' + e.message + '. The ' + filled.length + ' field(s) before it are filled and recorded.';
+      throw partly(e, Object.assign({}, a, { fields: filled }));
+    } }
+    return after(s, 'Filled ' + plan.length + ' field(s)');
   },
   browser_press_key(s, a) {
     const k = str(a.key, 'key');
@@ -177,10 +240,16 @@ const caps = {
   },
   browser_handle_dialog(s, a) {
     if (typeof a.accept !== 'boolean') refuse('"accept" must be true or false');
-    if (a.accept) s.send(a.promptText === undefined ? ['dialog', 'accept'] : ['dialog', 'accept', '--', String(a.promptText)]);
-    else s.send(['dialog', 'dismiss']);
+    try {
+      if (a.accept) s.send(a.promptText === undefined ? ['dialog', 'accept'] : ['dialog', 'accept', '--', String(a.promptText)]);
+      else s.send(['dialog', 'dismiss']);
+    } catch (e) {
+      // It can close by itself, for example when the page moves on.
+      if (!(s.send(['dialog', 'status']).data || {}).hasDialog) s.rec.dialog = false;
+      throw e;
+    }
     s.rec.dialog = false;
-    return [a.accept ? 'Accepted' : 'Dismissed'].concat(settle(s)).join('\n');
+    return after(s, a.accept ? 'Accepted' : 'Dismissed');
   },
   browser_evaluate(s, a) {
     if (a.filename !== undefined) refuse('"filename" could not be read');
@@ -207,30 +276,37 @@ const caps = {
     const lvl = (t) => (t === 'error' || t === 'assert' ? 'error' : /^warn/.test(t) ? 'warning' : t === 'debug' ? 'debug' : 'info');
     const msgs = since(s, a, 'console', 'messages', 'console').filter((m) => order[lvl(m.type)] <= max).map((m) => '[' + lvl(m.type).toUpperCase() + '] ' + m.text);
     const errs = since(s, a, 'errors', 'errors', 'errors').map((e) => '[ERROR] Uncaught ' + e.text + (e.url ? ' @ ' + e.url + ':' + e.line : ''));
+    s.rec.errSeen = Math.max(s.rec.errSeen || 0, errs.length);
     const all = errs.concat(msgs);
     return all.length ? all.join('\n') : 'No console messages' + (a.all ? '' : ' since the last browser_navigate');
   },
   browser_network_requests(s, a) {
-    const all = requests(s), from = a.all || (s.rec.marks.net || 0) > all.length ? 0 : (s.rec.marks.net || 0);
+    const all = requests(s), from = a.all ? 0 : startOf(all, s.rec.marks.net);
     let re = null;
     if (a.filter) { try { re = new RegExp(a.filter); } catch (e) { refuse('"filter" is not a valid pattern'); } }
     const lines = [];
+    const seen = new Set(s.rec.failSeen || []);
+    s.rec.listed = {};
     all.forEach((r, i) => {
       if (i < from || (re && !re.test(r.url))) return;
       const good = !r.error && r.status !== undefined && r.status < 400;
       if (!a.static && good && STATIC.has(String(r.resourceType || '').toLowerCase())) return;
       lines.push(listLine(r, i));
+      s.rec.listed[i + 1] = r.requestId;
+      if (r.error || r.status >= 400) seen.add(failKey(r));
     });
+    s.rec.failSeen = [...seen].slice(-2000);
     return lines.length ? lines.join('\n') : 'No requests' + (a.all ? '' : ' since the last browser_navigate');
   },
   browser_network_request(s, a) {
-    const r = requests(s)[Number(a.index) - 1];
+    const list = requests(s), known = (s.rec.listed || {})[Number(a.index)]; // numbers move once the list is full
+    const r = known === undefined ? list[Number(a.index) - 1] : list.filter((x) => x.requestId === known).pop();
     if (!r) refuse('"index" must be a number from the browser_network_requests list');
     const d = s.send(['network', 'request', r.requestId]).data || {};
-    const heads = (h) => Object.keys(h || {}).map((k) => '  ' + k + ': ' + (SECRET_HEADER.test(k) ? '<redacted>' : h[k])).join('\n');
+    const heads = (h) => Object.keys(h || {}).map((k) => '  ' + k + ': ' + (SECRET_HEADER.test(k) ? '<redacted>' : maskUrl(h[k]))).join('\n');
     return [listLine(Object.assign({}, r, { status: d.status === undefined ? r.status : d.status }), Number(a.index) - 1),
-      'Request headers', heads(d.headers), 'Request body', d.postData === undefined ? '' : d.postData,
-      'Response headers', heads(d.responseHeaders), 'Response body', typeof d.responseBody === 'string' ? d.responseBody : JSON.stringify(d.responseBody === undefined ? '' : d.responseBody)].join('\n');
+      'Request headers', heads(d.headers), 'Request body', maskBody(d.postData),
+      'Response headers', heads(d.responseHeaders), 'Response body', maskBody(d.responseBody)].join('\n');
   },
   browser_resize(s, a) {
     if (!(Number(a.width) > 0 && Number(a.height) > 0)) refuse('"width" and "height" are required');
@@ -269,8 +345,8 @@ const caps = {
     else if (a.action === 'select') s.send(['tab', pick()]);
     else if (a.action !== 'list') refuse('"action" is list, new, close or select');
     const now = tabs(), cur = now.find((t) => t.active);
-    if (cur && cur.url) s.rec.url = cur.url;
-    return now.map((t, i) => i + ': ' + (t.active ? '(current) ' : '') + '[' + (t.title || '') + '](' + t.url + ')').join('\n');
+    if (cur && cur.url) s.rec.url = maskUrl(cur.url);
+    return now.map((t, i) => i + ': ' + (t.active ? '(current) ' : '') + '[' + (t.title || '') + '](' + maskUrl(t.url) + ')').join('\n');
   },
   browser_close(s) { return s.close() ? 'Closed' : 'No open session'; }
 };
@@ -284,4 +360,7 @@ function since(s, a, cmd, key, mark) {
   return a.all || from > all.length || all.length >= 1000 ? all : all.slice(from);
 }
 
-module.exports = { caps, FALLBACK, settle, target, requests };
+// Uncaught errors on this page that no recorded console read has shown yet.
+function unseenErrors(s) { return since(s, {}, 'errors', 'errors', 'errors').length > (s.rec.errSeen || 0); }
+
+module.exports = { caps, FALLBACK, after, target, requests, unseenFailures, unseenErrors };

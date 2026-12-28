@@ -77,7 +77,8 @@ class Session {
     const argv = ['--session', this.rec.name, '--json'].concat(opts.launch || [], args);
     const r = spawnSync(this.bin, argv, { env: this.env(), encoding: 'utf8', input: opts.input === undefined ? '' : opts.input, timeout: opts.timeout || 90000, maxBuffer: 256 * 1024 * 1024 });
     if (r.error) {
-      if (r.error.code === 'ETIMEDOUT') throw new DriverError('agent-browser did not answer "' + args[0] + '" in time');
+      if (r.error.code === 'ETIMEDOUT') this.rec.calls.push({ seq: null, verb: args[0], payload: opts.payload });
+      if (r.error.code === 'ETIMEDOUT') throw new DriverError('agent-browser did not answer "' + args[0] + '" in time. It may or may not have been done: read the page before doing it again');
       throw new DriverError('agent-browser could not be started (' + r.error.message + ')', 4);
     }
     let reply;
@@ -104,15 +105,16 @@ class Session {
   }
 
   // Several commands in one call, on stdin: values never appear in the process list. Batch rows carry
-  // no step number, so the steps are claimed by label and order from the daemon's log.
+  // no step number, so the steps are claimed by verb and order from the daemon's log.
   batch(cmds) {
     const before = this.stepLog ? this.lastSeq() : 0;
     const rows = this.send(['batch'], { input: JSON.stringify(cmds) });
     const steps = this.stepLog ? this.steps().filter((s) => s.seq > before) : [];
+    // Only the verb is compared: the daemon logs a snapshot ref under the element's own name.
     let at = 0;
     for (const c of cmds) {
-      const verb = c[0] === 'get' ? 'getattribute ' + c[2] : c[0] + ' ' + c[1];
-      while (at < steps.length && steps[at].command !== verb) at++;
+      const verb = c[0] === 'get' ? 'getattribute' : c[0];
+      while (at < steps.length && String(steps[at].command).split(' ')[0] !== verb) at++;
       if (at < steps.length) this.claim(steps[at++].seq);
     }
     if (!Array.isArray(rows)) throw new DriverError('agent-browser gave an unexpected batch reply');
@@ -162,12 +164,16 @@ class Session {
       for (const s of this.steps()) {
         if (s.seq <= done) continue;
         this.rec.harvested = s.seq;
-        const c = mine.get(s.seq);
+        let c = mine.get(s.seq);
+        if (!c) { // a command that timed out here can still finish in the daemon
+          const i = this.rec.calls.findIndex((x) => x.seq === null && String(s.command).split(' ')[0] === x.verb);
+          if (i >= 0) c = this.rec.calls.splice(i, 1)[0];
+        }
         const step = { command: s.command, url: s.url, ok: s.ok, ours: !!c };
         if (c && c.payload !== undefined) step.payload = c.payload;
         doc.steps.push(step);
       }
-      this.rec.calls = this.rec.calls.filter((c) => c.seq > (this.rec.harvested || 0));
+      this.rec.calls = this.rec.calls.filter((c) => c.seq === null || c.seq > (this.rec.harvested || 0));
     }
     fs.mkdirSync(this.dir, { recursive: true });
     fs.writeFileSync(this.logFile, JSON.stringify(doc, null, 1) + '\n');
@@ -182,13 +188,26 @@ class Session {
     fs.writeFileSync(this.logFile, JSON.stringify(doc, null, 1) + '\n');
   }
 
+  // The browser is gone and its unread steps with it: say so in the log, so no criterion that spans
+  // this moment can be called independently checked.
+  lost() {
+    if (this.stepLog) {
+      let doc = { format: 'agent-browser-steps', steps: [] };
+      if (fs.existsSync(this.logFile)) doc = JSON.parse(fs.readFileSync(this.logFile, 'utf8'));
+      doc.steps.push({ command: 'gap', gap: true });
+      fs.writeFileSync(this.logFile, JSON.stringify(doc, null, 1) + '\n');
+    }
+    this.event('session-lost', { url: this.rec.url });
+    this.reset();
+  }
+
   // Forget a browser that is gone (closed by us, or lost).
   reset() { Object.assign(this.rec, { open: false, dialog: false, marks: {}, calls: [], harvested: 0 }); }
 
   close() {
     if (!this.rec.open) return false;
-    if (this.alive()) { this.harvest(); this.send(['close']); }
-    this.reset(); this.event('session-closed'); this.save();
+    if (this.alive()) { this.harvest(); this.send(['close']); this.reset(); } else this.lost();
+    this.event('session-closed'); this.save();
     return true;
   }
 }

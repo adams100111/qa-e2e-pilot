@@ -223,6 +223,7 @@ const AB_HUMAN = /^(click|dblclick|fill|type|press|select|hover|check|uncheck|dr
 const AB_READ = /^(snapshot|screenshot|url|title|getattribute|gettext|inputvalue|innertext|innerhtml|console|errors|tab_list|count|boundingbox|isvisible|isenabled|ischecked|wait\w*)\b/;
 function parseSteps(doc) {
   return (Array.isArray(doc.steps) ? doc.steps : []).map(function (s) {
+    if (s.gap) return { class: 'evaluate', mutating: true, code: 'unrecorded: the step log has a gap (the browser session was lost here)' };
     const cmd = String(s.command || '');
     if (!s.ours) {
       if (AB_READ.test(cmd)) return { class: 'other', mutating: false, code: cmd.slice(0, 200) };

@@ -11,4 +11,4 @@ const $=(s)=>document.querySelector(s);$('#later').onclick=()=>setTimeout(()=>$(
 $('#ask').onclick=()=>$('#out').textContent=prompt('Name?');$('#open').onclick=()=>$('#dlg').style.display='block';
 $('#card').ondragstart=(e)=>e.dataTransfer.setData('text/plain','card');$('#zone').ondragover=(e)=>e.preventDefault();
 $('#zone').ondrop=(e)=>{e.preventDefault();$('#out').textContent=e.dataTransfer.files.length?'file '+e.dataTransfer.files[0].name:'dropped '+e.dataTransfer.getData('text/plain')};</script>`;
-const s = require('http').createServer((q, r) => { r.setHeader('content-type', 'text/html'); r.end(page); }).listen(0, '127.0.0.1', () => console.log(s.address().port));
+const s = require('http').createServer((q, r) => { if (q.url === '/fail') r.statusCode = 503; r.setHeader('content-type', 'text/html'); r.end(page); }).listen(0, '127.0.0.1', () => console.log(s.address().port));

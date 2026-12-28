@@ -608,11 +608,24 @@ print("true" if v else "false")
   # args are recorded in full. A redact failure never records the args
   # unredacted: for Bash and the browser typing tools alike, a failed/empty
   # redact output is replaced by a placeholder marker instead. ---
-  # scripts/browser.sh records its own acts, with typed secrets removed. The shell command that called
-  # it holds the same arguments as typed, so neither it nor its output is stored a second time.
+  # A shell call of scripts/browser.sh holds what was typed into the page. The act itself is recorded
+  # with secrets removed, so here only the typed values are masked; the rest of the command is kept.
   if [[ "$tool_name" == "Bash" ]] && [[ "$tool_input" == *browser.sh* ]]; then
-    tool_input='{"command":"<browser.sh call: its acts are recorded under agent-browser__browser_*>"}'
-    tool_response='"<withheld: see the recorded browser acts>"'
+    local typed=""
+    if has_jq; then
+      typed="$(printf '%s' "$tool_input" | jq -c '.command |= (tostring | gsub("(?<k>\\\\*\"(?:text|value|promptText)\\\\*\"\\s*:\\s*\\\\*\")(?:.|\\n)*?(?=\\\\*\"\\s*[,}\\]])"; .k + "<typed value>"))' 2>/dev/null)"
+    elif has_py; then
+      typed="$(printf '%s' "$tool_input" | python3 -c '
+import json, re, sys
+d = json.load(sys.stdin)
+d["command"] = re.sub(r"""(\\*"(?:text|value|promptText)\\*"\s*:\s*\\*")[\s\S]*?(?=\\*"\s*[,}\]])""", lambda m: m.group(1) + "<typed value>", str(d.get("command", "")))
+print(json.dumps(d, separators=(",", ":")))' 2>/dev/null)"
+    fi
+    [[ -n "$typed" ]] && tool_input="$typed" || tool_input='{"_captureHookNote":"masking failed; command withheld"}'
+  fi
+  # One command-line value has a size limit; past it nothing at all would be recorded.
+  if [[ "${#tool_input}" -gt 100000 ]]; then
+    tool_input="{\"_captureHookNote\":\"arguments too large to store (${#tool_input} characters)\"}"
   fi
   local args_json="$tool_input"
   local browser_secrets="[]" browser_redact_failed="false"

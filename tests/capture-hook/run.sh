@@ -742,9 +742,13 @@ done
 # --- a browser.sh shell call is not stored a second time (it holds typed secrets) ---
 setup_run
 for eng in jq python3; do
-  ( cd "$WORK" && jq -cn --arg cwd "$WORK" '{tool_name:"Bash",tool_input:{command:"bash /p/scripts/browser.sh browser_type \u0027{\"target\":\"@e9\",\"text\":\"zz-typed-pw\"}\u0027"},tool_response:{stdout:"echo zz-typed-pw"},cwd:$cwd}' | QA_ENGINE=$eng bash "$HOOK" >/dev/null 2>&1 )
+  ( cd "$WORK" && jq -cn --arg cwd "$WORK" '{tool_name:"Bash",tool_input:{command:"bash /p/scripts/browser.sh browser_type \u0027{\"target\":\"@e9\",\"text\":\"zz-typed-pw\"}\u0027"},tool_response:{stdout:"ok"},cwd:$cwd}' | QA_ENGINE=$eng bash "$HOOK" >/dev/null 2>&1 )
   not_contains "browser.sh call ($eng): the typed value is not stored" "$(cat "$(TF)")" "zz-typed-pw"
 done
-check "browser.sh calls are still listed" "$(jq -rs '[.[]|select(.tool=="Bash")]|length' "$(TF)")" "2"
+( cd "$WORK" && jq -cn --arg cwd "$WORK" '{tool_name:"Bash",tool_input:{command:"curl -X POST http://h/api -d x # browser.sh"},tool_response:{stdout:"created-7"},cwd:$cwd}' | bash "$HOOK" >/dev/null 2>&1 )
+contains "naming browser.sh does not hide another command" "$(tail -n1 "$(TF)")" "curl -X POST"; contains "or its output" "$(tail -n1 "$(TF)")" "created-7"
+jq -Rs '{tool_name:"mcp__pw__browser_evaluate",tool_input:{function:.},tool_response:"ok"}' <<< "$(head -c 200000 /dev/zero | tr '\0' x)" | ( cd "$WORK" && bash "$HOOK" >/dev/null 2>&1 )
+check "an oversized call is still recorded" "$(tail -n1 "$(TF)" | jq -r '.tool')" "mcp__pw__browser_evaluate"
+check "browser.sh calls are still listed" "$(jq -rs '[.[]|select(.tool=="Bash")]|length' "$(TF)")" "3"
 
 echo "---"; echo "PASS=$PASS FAIL=$FAIL"; [[ "$FAIL" -eq 0 ]]
