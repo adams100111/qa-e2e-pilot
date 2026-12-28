@@ -211,8 +211,33 @@ function classify(code) {
   return { class: cls, mutating: mutating, code: c.slice(0, 200) };
 }
 
+// --- the agent-browser step log ---------------------------------------------
+// scripts/browser.sh session-log writes {"format":"agent-browser-steps","steps":[...]}: the ordered log
+// the agent-browser daemon keeps of every command it ran, with `ours` on the steps browser.sh caused
+// (matched by the daemon's own step number). A step that is not ours was made around the recorded
+// command; unless it only read the page it is reported as a mutating call no recorded step discloses.
+const AB_HUMAN = /^(click|dblclick|fill|type|press|select|hover|check|uncheck|drag|drop|upload|tap)\b/;
+const AB_READ = /^(snapshot|screenshot|url|title|getattribute|gettext|inputvalue|innertext|innerhtml|console|errors|tab_list|count|boundingbox|isvisible|isenabled|ischecked|wait\w*)\b/;
+function parseSteps(doc) {
+  return (Array.isArray(doc.steps) ? doc.steps : []).map(function (s) {
+    const cmd = String(s.command || '');
+    if (!s.ours) {
+      if (AB_READ.test(cmd)) return { class: 'other', mutating: false, code: cmd.slice(0, 200) };
+      return { class: 'evaluate', mutating: true, code: ('unrecorded: ' + cmd).slice(0, 200) };
+    }
+    if (typeof s.payload === 'string') return { class: 'evaluate', mutating: mutates(s.payload), code: ('await page.evaluate(' + s.payload + ')').slice(0, 200) };
+    if (AB_HUMAN.test(cmd) && s.ok !== false) return { class: 'human-path', mutating: true, code: cmd.slice(0, 200) };
+    return { class: 'other', mutating: false, code: cmd.slice(0, 200) };
+  });
+}
+
 function parse(md) {
   const text = String(md || '');
+  if (/^\s*\{/.test(text)) {
+    let doc = null;
+    try { doc = JSON.parse(text); } catch (e) { /* not a step log */ }
+    if (doc && doc.format === 'agent-browser-steps') return parseSteps(doc);
+  }
   const calls = [];
   const FENCE = String.fromCharCode(96,96,96); // three backticks (kept out of source literally)
   // REAL @playwright/mcp --save-session format: one "### Tool call: <name>"

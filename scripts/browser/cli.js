@@ -1,0 +1,240 @@
+'use strict';
+/*
+ * cli.js — behind scripts/browser.sh (see there for usage). For each capability: choose the driver,
+ * run the live gates (block-hook.sh), run the act, print a short result, and hand the full call to
+ * capture-hook.sh. Both hooks are the ones the Playwright MCP path uses, so redaction, findings,
+ * screenshot hashes, reminders and denials exist once.
+ */
+const fs = require('fs');
+const path = require('path');
+const { spawnSync } = require('child_process');
+const { Session, DriverError } = require('./session.js');
+const { caps, FALLBACK, settle, target, requests } = require('./capabilities.js');
+const { resolveDriver } = require('./config.js');
+
+const SCRIPTS = path.join(__dirname, '..');
+const NEVER = {
+  install: 'it downloads another browser', upgrade: 'it breaks the pinned version', doctor: 'it can make destructive repairs',
+  batch: 'each act must be recorded on its own', network: 'use browser_network_requests; faking responses is never allowed in a run',
+  close: 'use browser_close or close-run, which close only this run\'s sessions', snapshot: 'use browser_snapshot with a target',
+  browser_run_code_unsafe: 'it runs code outside the page and is never allowed', browser_route: 'faking responses is never allowed in a run'
+};
+const refuse = (m) => { throw new DriverError(m, 2); };
+
+function parse(argv) {
+  const o = { verb: argv[0] || '', json: undefined, flags: {} };
+  for (let i = 1; i < argv.length; i++) {
+    if (/^--(lane|state|out)$/.test(argv[i])) { if (argv[i + 1] === undefined) refuse(argv[i] + ' needs a value'); o.flags[argv[i].slice(2)] = argv[++i]; }
+    else if (o.json === undefined && !/^--/.test(argv[i])) o.json = argv[i];
+    else if (o.verb in NEVER) continue;
+    else refuse('unknown argument "' + argv[i] + '"');
+  }
+  return o;
+}
+
+function activeRun() {
+  let id = '';
+  try { id = fs.readFileSync('.qa/runs/latest', 'utf8').trim(); } catch (e) { /* no run */ }   // the hooks' own rule
+  if (!id) return { id: 'no-run', dir: '.qa/browser' };       // e.g. an attended step outside a run
+  if (/[\\/]|\.\.|^-|^\.+$/.test(id)) refuse('the run id "' + id + '" is not a simple name');
+  return { id, dir: path.join('.qa/runs', id) };
+}
+
+function binary(cfg) {
+  if (process.env.QA_BROWSER_BIN) return { path: process.env.QA_BROWSER_BIN, env: {} };
+  const install = require('./install.js');
+  let found = install.findAgentBrowser(cfg, process.env);
+  if (!found) {
+    const r = install.ensure(cfg, process.env, {});
+    if (!r.ok) throw new DriverError(r.message, 4);
+    found = install.findAgentBrowser(cfg, process.env);
+  }
+  if (!found) throw new DriverError('agent-browser is not available. Run: scripts/browser.sh ensure', 4);
+  return found;
+}
+
+function hook(name, event) {
+  return spawnSync('bash', [path.join(SCRIPTS, name)], { input: JSON.stringify(event), encoding: 'utf8', timeout: 60000, maxBuffer: 64 * 1024 * 1024 });
+}
+
+// The live gates: a mutating evaluate, the sanctioned write probe, the load window.
+function gate(cap, args) {
+  if (cap !== 'browser_evaluate' && cap !== 'browser_navigate') return;
+  const r = hook('block-hook.sh', { tool_name: 'agent-browser__' + cap, tool_input: args });
+  if (r.status !== 2) return;
+  let why = 'refused by the live gate';
+  try { why = JSON.parse(r.stdout).hookSpecificOutput.permissionDecisionReason; } catch (e) { /* keep the default */ }
+  refuse(why);
+}
+
+// Never let a typed secret out of this process: neither to the recorder nor to the terminal.
+function forRecord(cap, args) {
+  const a = JSON.parse(JSON.stringify(args));
+  const hide = (o, key) => { if (o.__secret || o[key + 'Env'] !== undefined) o[key] = '<redacted>'; delete o.__secret; };
+  if (cap === 'browser_type') hide(a, 'text');
+  if (cap === 'browser_fill_form') (a.fields || []).forEach((f) => hide(f, 'value'));
+  return a;
+}
+
+// Parallel lanes append to one toolstream. Everything that must stay together (a navigation and the
+// read of its load window, an event and its number) is written under this lock.
+function locked(run, fn) {
+  if (!fs.existsSync(run.dir)) return fn();
+  const lock = path.join(run.dir, '.browser-record.lock'), until = Date.now() + 60000;
+  for (;;) {
+    try { fs.mkdirSync(lock); break; } catch (e) {
+      if (e.code !== 'EEXIST') throw e;
+      let pid = 0, age = 0;
+      try { age = Date.now() - fs.statSync(lock).mtimeMs; pid = Number(fs.readFileSync(path.join(lock, 'pid'), 'utf8')); } catch (x) { /* being created or removed */ }
+      let gone = false;
+      if (pid) { try { process.kill(pid, 0); } catch (x) { gone = x.code === 'ESRCH'; } } else gone = age > 10000;
+      if (gone) { fs.rmSync(lock, { recursive: true, force: true }); continue; }
+      if (Date.now() > until) throw new DriverError('another browser command has held ' + lock + ' for a minute (process ' + pid + ')');
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 25);
+    }
+  }
+  try { fs.writeFileSync(path.join(lock, 'pid'), String(process.pid)); return fn(); } finally { fs.rmSync(lock, { recursive: true, force: true }); }
+}
+
+// A navigation and the read of its load window, recorded as one pair. The failures on the page that is
+// being left are recorded first: once it is gone nobody can read them.
+function navigate(s, args, run) {
+  recordLate(s, run);
+  const text = caps.browser_navigate(s, args);
+  settle(s);
+  const seen = caps.browser_network_requests(s, {});
+  s.rec.failures = failures(s);
+  const note = locked(run, () => { record('agent-browser', 'browser_navigate', args, text); return record('agent-browser', 'browser_network_requests', {}, seen); });
+  const bad = seen.split('\n').filter((l) => /=> \[(FAILED|[45]\d\d)\]/.test(l));
+  return { text: text + (bad.length ? '\nFailed requests while loading:\n' + bad.join('\n') : ''), note };
+}
+function failures(s) { return requests(s).slice(s.rec.marks.net || 0).filter((r) => r.error || r.status >= 400).length; }
+function recordLate(s, run) {
+  if (!s.rec.open || failures(s) <= (s.rec.failures || 0)) return;
+  const text = caps.browser_network_requests(s, {});
+  s.rec.failures = failures(s);
+  locked(run, () => record('agent-browser', 'browser_network_requests', {}, text));
+}
+
+function record(driver, cap, args, text) {
+  const r = hook('capture-hook.sh', {
+    tool_name: driver + '__' + cap, tool_input: forRecord(cap, args),
+    tool_response: [{ type: 'text', text: '### Result\n' + text }], cwd: process.cwd()
+  });
+  try { return JSON.parse(r.stdout).hookSpecificOutput.additionalContext; } catch (e) { return ''; }
+}
+
+function lanes(run) {
+  let names = [];
+  try { names = fs.readdirSync(run.dir); } catch (e) { return []; }
+  return names.map((n) => /^browser-session-(.+)\.json$/.exec(n)).filter(Boolean).map((m) => m[1]);
+}
+
+// The browser of an open session is gone (idle timeout, crash, reboot). Open the last page again and
+// stop: the act was meant for a page state that no longer exists.
+function recover(s, run) {
+  const url = s.rec.url;
+  s.reset(); s.event('session-lost', { url });
+  if (url && url !== 'about:blank') {
+    navigate(s, { url }, run);
+  }
+  s.save();
+  throw new DriverError('the browser session was lost, so this act was not performed. ' + (url ? 'The page ' + url + ' was opened again' : 'Navigate again') +
+    (s.rec.state ? ' with the saved sign-in' : '') + ', but everything typed or opened on it is gone. Take a new snapshot and repeat the steps of this criterion.');
+}
+
+// Close a session after keeping what only it knows.
+function leave(s, run) {
+  if (s.rec.open && s.alive()) recordLate(s, run);
+  return s.close();
+}
+
+async function main() {
+  const o = parse(process.argv.slice(2));
+  if (!o.verb || o.verb === '--help' || o.verb === 'help') { process.stdout.write(fs.readFileSync(path.join(SCRIPTS, 'browser.sh'), 'utf8').split('\n').filter((l) => /^# /.test(l)).map((l) => l.slice(2)).join('\n') + '\n'); return; }
+  if (o.verb in NEVER) refuse('"' + o.verb + '" is not allowed: ' + NEVER[o.verb]);
+
+  const cfg = resolveDriver(process.cwd(), process.env);
+  if (o.verb === 'driver') { process.stdout.write(JSON.stringify(cfg) + '\n'); return; }
+  if (o.verb === 'ensure') {
+    const r = require('./install.js').ensure(cfg, process.env, {});
+    process.stdout.write(JSON.stringify(r) + '\n');
+    if (!r.ok) process.exitCode = 4;
+    return;
+  }
+  const isCap = Object.prototype.hasOwnProperty.call(caps, o.verb) || FALLBACK.has(o.verb);
+  const VERBS = ['open-session', 'save-state', 'session-log', 'close-run'];
+  if (!isCap && VERBS.indexOf(o.verb) < 0) refuse('unknown capability "' + o.verb + '"');
+  if (cfg.driver === 'playwright') throw new DriverError('this project uses Playwright (browser.driver). Call the Playwright MCP tools directly.', 4);
+
+  const lane = o.flags.lane || process.env.QA_BROWSER_LANE || 'main';
+  if (!/^[A-Za-z0-9][A-Za-z0-9_-]{0,23}$/.test(lane)) refuse('a lane name has letters, digits, - and _ only, 24 at most');
+  let args = {};
+  if (isCap) {
+    try { args = JSON.parse(o.json === '-' ? fs.readFileSync(0, 'utf8') : (o.json || '{}')); } catch (e) { refuse('the arguments are not valid JSON (' + e.message + ')'); }
+    if (!args || typeof args !== 'object' || Array.isArray(args)) refuse('the arguments must be a JSON object');
+  }
+  const run = activeRun(), bin = binary(cfg);
+  const session = (l) => new Session({ dir: run.dir, runId: run.id, lane: l, bin: bin.path, env: bin.env, cdp: cfg.cdpEndpoint });
+
+  if (o.verb === 'close-run') {
+    const closed = lanes(run).map(session).filter((s) => leave(s, run)).map((s) => s.rec.name);
+    process.stdout.write(JSON.stringify({ closed }) + '\n'); return;
+  }
+  const s = session(lane);
+  try {
+    if (o.verb === 'open-session') {
+      const st = o.flags.state || '';
+      if (st && !fs.existsSync(st)) refuse('the storageState file ' + st + ' does not exist');
+      leave(s, run); s.rec.state = st; s.rec.url = '';
+      process.stdout.write('Ready. The session ' + s.rec.name + ' opens at the next browser_navigate' + (st ? ' with ' + st : '') + '.\n'); return;
+    }
+    if (o.verb === 'session-log') {
+      if (s.rec.open && !s.alive()) { s.reset(); s.event('session-lost', { url: s.rec.url }); }
+      s.harvest();
+      const count = require('../../skills/driving-browser-qa/scripts/parse-session-log.js').parse(fs.readFileSync(s.logFile, 'utf8')).length;
+      process.stdout.write(JSON.stringify({ path: s.logFile, count }) + '\n'); return;
+    }
+    if (s.rec.open && !s.alive()) recover(s, run);
+    if (!s.rec.open && o.verb !== 'browser_navigate' && o.verb !== 'browser_close') throw new DriverError('no page is open in this session. Start with browser_navigate.');
+    if (o.verb === 'save-state') {
+      if (!o.flags.out) refuse('--out is required');
+      fs.mkdirSync(path.dirname(path.resolve(o.flags.out)), { recursive: true });
+      const p = (s.send(['state', 'save', path.resolve(o.flags.out)]).data || {}).path || path.resolve(o.flags.out);
+      process.stdout.write(path.relative(process.cwd(), p) + '\n'); return;
+    }
+
+    if (o.verb === 'browser_navigate') locked(run, () => gate(o.verb, args)); else gate(o.verb, args);
+    if (o.verb === 'browser_navigate') {
+      const n = navigate(s, args, run);
+      process.stdout.write(n.text + '\n' + (n.note ? '\n[qa] ' + n.note + '\n' : '')); return;
+    }
+    if (o.verb === 'browser_close') recordLate(s, run);
+    let text, driver = 'agent-browser';
+    if (FALLBACK.has(o.verb)) {
+      if (cfg.driver !== 'both') throw new DriverError('agent-browser cannot drop external files or data onto an element. Playwright can: set browser.driver to "both" in .qa/config.json. Otherwise record the criterion blocked with this reason.', 4);
+      driver = 'playwright';
+      const sel = target(args);
+      if (sel[0] === '@') refuse('browser_drop takes a CSS selector as its target: a snapshot ref belongs to agent-browser and Playwright cannot read it');
+      const install = require('./install.js');
+      const r = install.ensure(cfg, process.env, { need: 'playwright-fallback' });
+      if (!r.ok) throw new DriverError(r.message, 4);
+      const url = (s.send(['get', 'url']).data || {}).url;
+      const pass = { target: sel, element: args.element || sel };
+      if (args.paths) pass.paths = args.paths.map((p) => path.resolve(p));
+      if (args.data) pass.data = args.data;
+      s.rec.marks.act = 0;
+      await require('./playwright-attach.js').attachAndCall({ argv: install.playwrightMcp(process.env), cdpUrl: (s.send(['get', 'cdp-url']).data || {}).cdpUrl, pageUrl: url, tool: o.verb, args: pass });
+      s.external('drop ' + sel, url);
+      text = ['Done'].concat(settle(s)).join('\n');
+    } else text = caps[o.verb](s, args);
+    if (o.verb === 'browser_network_requests' && !args.filter) s.rec.failures = failures(s);
+    const note = locked(run, () => record(driver, o.verb, args, text));
+    process.stdout.write(text + '\n' + (note ? '\n[qa] ' + note + '\n' : ''));
+  } finally { s.save(); }
+}
+
+main().catch((e) => {
+  process.stderr.write('browser: ' + (e instanceof DriverError ? e.message : (e && e.stack) || e) + '\n');
+  process.exitCode = (e && e.exit) || 1;
+});
