@@ -56,9 +56,9 @@ done
 
 # Runtime scripts. A linked skill reaches them in this checkout; a copied one needs its own copy.
 if [ "$ACTION" = "install" ] && [ "$MODE" = "copy" ]; then
-  bash "$REPO_ROOT/scripts/copy-runtime.sh" "$CLAUDE_DIR"
+  bash "$REPO_ROOT/scripts/copy-runtime.sh" "$CLAUDE_DIR" --own-folder
 else
-  bash "$REPO_ROOT/scripts/copy-runtime.sh" "$CLAUDE_DIR" --remove   # nothing to do unless --copy was used before
+  bash "$REPO_ROOT/scripts/copy-runtime.sh" "$CLAUDE_DIR" --own-folder --remove   # nothing to do unless --copy was used before
 fi
 
 echo

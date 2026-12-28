@@ -211,7 +211,7 @@ runtime_case() { # <label> <installed root: skills/ and scripts/ live here> <pro
   echo r1 > "$proj/.qa/runs/latest"
   echo '{"baseUrl":"http://app.test","browser":{"driver":"both"}}' > "$proj/.qa/config.json"
   ln -s "$REPO/tests/browser-driver/fake-agent-browser.js" "$proj/fake/bin/agent-browser"
-  run_b() { (cd "$proj" && env -u CLAUDE_PLUGIN_ROOT HOME="$proj/fake" QA_BROWSER_BIN="$proj/fake/bin/agent-browser" FAKE_AB_DIR="$proj/fake/state" QA_BROWSER_SETTLE_MS=0 bash "$b" "$@" 2>&1); }
+  run_b() { (cd "$proj" && env -u CLAUDE_PLUGIN_ROOT HOME="$proj/fake" QA_BROWSER_TEST=1 QA_BROWSER_BIN="$proj/fake/bin/agent-browser" FAKE_AB_DIR="$proj/fake/state" QA_BROWSER_SETTLE_MS=0 bash "$b" "$@" 2>&1); }
   out="$(run_b driver)"; check "$label: browser.sh driver runs" "$?" "0"
   check "$label: it prints the choice" "$(printf '%s' "$out" | grep -c '"driver":"both"')" "1"
   run_b browser_navigate '{"url":"http://app.test/1"}' >/dev/null; check "$label: browser_navigate works" "$?" "0"
@@ -257,6 +257,44 @@ CLAUDE_CONFIG_DIR="$T" bash "$REPO/scripts/install.sh" --uninstall >/dev/null 2>
 check "uninstall gives the foreign script back" "$(cat "$T/scripts/census.sh" 2>/dev/null)" "mine"
 check "uninstall leaves other scripts and removes ours" "$(ls "$T/scripts" | tr '\n' ' ')" "census.sh other.sh "
 rm -rf "$T"
+
+# --- copy-runtime.sh never loses a file of the person's own ---------------------------------------
+# A small engine, so a version change and a stop half way can be made.
+W="$(mktemp -d)"; E="$W/engine"; D="$W/dest"; F="$D/scripts/a.sh"
+mkdir -p "$E/scripts/browser" "$E/adapters/census" "$E/.qa"; cp "$REPO"/scripts/copy-runtime.* "$E/scripts/"
+echo a1 > "$E/scripts/a.sh"; echo b1 > "$E/scripts/b.sh"; echo c1 > "$E/scripts/browser/c.js"; echo g > "$E/adapters/census/generic.sh"; echo '{}' > "$E/harness-profiles.json"; echo '{}' > "$E/.qa/config.json.example"
+cr() { ( bash "$E/scripts/copy-runtime.sh" "$D" "$@" > "$W/out" 2>&1; exit $? ) 2>/dev/null; }
+new() { chmod -R u+w "$W/dest" 2>/dev/null; rm -rf "$W/dest"; mkdir -p "$D/scripts"; echo a1 > "$E/scripts/a.sh"; echo b1 > "$E/scripts/b.sh"; }
+new; echo mine > "$F"; cr; mv "$D/scripts/b.sh" "$W/b"; mkdir "$D/scripts/b.sh"; touch "$D/scripts/b.sh/x"
+cr --remove; cr --remove; check "a repeated removal keeps the file it gave back" "$(cat "$F")" "mine"
+new; echo mine > "$F"; cr; node -e 'const p=process.argv[1],fs=require("fs"),d=JSON.parse(fs.readFileSync(p));d.files["scripts/a.sh"].removing=true;fs.writeFileSync(p,JSON.stringify(d))' "$D/scripts/.qa-e2e-pilot-files"; mv "$F.bak-qa-e2e-pilot" "$F"
+cr --remove; check "a removal stopped after giving a file back does not delete it" "$(cat "$F")" "mine"
+new; echo mine > "$F"; cat > "$W/die.js" <<'JS'
+const fs = require('fs'), n = Number(process.env.DIE_AT); let i = 0;
+for (const f of ['renameSync', 'unlinkSync', 'copyFileSync']) { const o = fs[f]; fs[f] = (...a) => { if (++i === n) process.kill(process.pid, 'SIGKILL'); return o.apply(fs, a); }; }
+JS
+LOST=""; for n in $(seq 1 24); do for then in "" --remove; do
+  new; echo mine > "$F"; DIE_AT=$n NODE_OPTIONS="--require $W/die.js" cr; echo a2 > "$E/scripts/a.sh"; cr $then; [ -n "$then" ] || { [ "$(cat "$F")" = a2 ] || LOST="$LOST install:$n"; cr --remove; }
+  [ "$(cat "$F" 2>/dev/null)" = mine ] || LOST="$LOST stop:$n$then"
+  new; echo mine > "$F"; cr; DIE_AT=$n NODE_OPTIONS="--require $W/die.js" cr --remove; cr --remove; [ "$(cat "$F" 2>/dev/null)" = mine ] || LOST="$LOST remove:$n"
+done; done; check "a stop at any step loses nothing" "$LOST" ""
+new; echo mine > "$F"; echo older > "$F.bak-qa-e2e-pilot"; cr; cr --remove; check "a backup that was already there stays" "$(cat "$F.bak-qa-e2e-pilot"; cat "$F")" "older
+mine"
+new; cr; echo edited > "$F"; echo a2 > "$E/scripts/a.sh"; cr; check "an edited file is kept at a reinstall" "$(cat "$F.edited-qa-e2e-pilot"; cat "$F")" "edited
+a2"
+echo edited2 > "$F"; cr --remove; check "and at a removal" "$(cat "$F")" "edited2"
+new; echo a1 > "$F"; cr; cr --remove; check "a person's own identical file stays" "$(cat "$F" 2>/dev/null)" "a1"
+new; cr; echo keep > "$W/secret"; cp "$W/secret" "$D/x"; H="$(node -e 'console.log(require("crypto").createHash("sha256").update("keep\n").digest("hex"))')"
+node -e 'const [p,h]=process.argv.slice(1),fs=require("fs"),d=JSON.parse(fs.readFileSync(p));for(const k of ["scripts/../../secret","../secret","/etc/x","x"])d.files[k]={sha:[h],backup:null};fs.writeFileSync(p,JSON.stringify(d))' "$D/scripts/.qa-e2e-pilot-files" "$H"
+cr; cr --remove; check "list entries outside our own files are ignored" "$(cat "$W/secret" "$D/x" 2>/dev/null | tr '\n' ' ')" "keep keep "
+new; rmdir "$D/scripts"; ln -s "$E/scripts" "$D/scripts"; cr --own-folder; check "a link into the engine is refused" "$?" "1"; check "and the engine is unchanged" "$(cat "$E/scripts/a.sh"; ls "$E/scripts" | tr '\n' ' ')" "a1
+a.sh b.sh browser copy-runtime.js copy-runtime.sh "
+new; rmdir "$D/scripts"; mkdir -p "$W/away"; ln -s "$W/away" "$D/scripts"; cr; check "a link out of the project is refused" "$? $(ls "$W/away" | wc -l | tr -d ' ')" "1 0"
+cr --own-folder; check "a person's own linked folder works" "$? $(cat "$W/away/a.sh")" "0 a1"; cr --remove --own-folder; check "and is cleaned up" "$(ls -A "$W/away" | wc -l | tr -d ' ')" "0"
+new; ln -s /nowhere "$F"; cr; cr --remove; check "a link to nothing is given back" "$(readlink "$F")" "/nowhere"
+new; echo mine > "$D/scripts/b.sh"; cr; rm "$E/scripts/b.sh"; cr; check "a file we no longer ship gives the original back" "$(cat "$D/scripts/b.sh")" "mine"
+new; echo not-json > "$D/scripts/.qa-e2e-pilot-files"; echo mine > "$F"; cr; check "an unreadable list changes nothing" "$? $(cat "$F")" "1 mine"
+rm -rf "$W"
 
 echo "---"; echo "PASS=$PASS FAIL=$FAIL"
 [ "$FAIL" -eq 0 ]
