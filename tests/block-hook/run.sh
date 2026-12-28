@@ -377,6 +377,11 @@ wp_hook "$(wp_payload 'return await probe({"url": "/api/x", "method": "POST"});'
 check "write probe: allowWrite missing -> denied" "$RC" "2"
 wp_hook "$(jq -cn --arg f "async () => { ${PROBE_SRC//fetch(url, init)/fetch(url, Object.assign(init, {method: 'DELETE'}))} $OK_CALL }" '{function: $f}')"
 check "write probe: an edited backend-probe.js -> denied" "$RC" "2"
+CBT_SRC="$(cat "$ROOT/skills/driving-browser-qa/scripts/click-by-text.js")"
+wp_hook "$(jq -cn --arg f "() => ${CBT_SRC}(\"Manage\")" '{function: $f}')"
+check "click-by-text.js only finds an element, so it is allowed" "$RC" "0"
+wp_hook "$(jq -cn --arg f "() => { ${CBT_SRC}(\"Manage\"); document.querySelector('a').click(); }" '{function: $f}')"
+check "a click added after click-by-text.js is still denied" "$RC" "2"
 wp_hook '{"function":"() => fetch(\"/api/x\", {\"method\": \"POST\"})"}'
 check "classifier: a JSON-quoted method key is now recognised as a write -> denied" "$RC" "2"
 contains "write probe: the generic denial points at the sanctioned path" "$OUT" "sanctioned write probe"

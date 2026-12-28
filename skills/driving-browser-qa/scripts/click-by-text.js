@@ -127,7 +127,7 @@
   var match = matches[0];
 
   // Return the resolved selector + metadata; the caller clicks it via
-  // browser_click (a genuine human-path act), not an in-evaluate .click().
+  // browser_click (a genuine human-path act). This script never clicks.
   return {
     found:       true,
     selector:    cssSelector(match),
