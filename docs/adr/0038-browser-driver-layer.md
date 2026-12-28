@@ -76,6 +76,8 @@ The full table is in `skills/driving-browser-qa/references/driver-capabilities.m
   Claude Code. Elsewhere the rule is in the skill, and the act is missing from the record.
 - **The records are written by the agent's own process.** They show tampering, they do not prevent it.
   `qa-verify` stays the authority.
+- **Proven on Claude Code only**, by one full run with each driver on the same eight criteria: same
+  verdicts, and no pass overridden afterwards. A visible window (`--headed`) is tested with a stand-in only.
 - **Not proven yet:** a full agent run on Codex, Pi or opencode. The installs are tested with a
   stand-in for agent-browser. The accuracy run in `docs/harness-adapters.md` is still manual.
 

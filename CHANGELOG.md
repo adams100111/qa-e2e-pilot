@@ -41,6 +41,11 @@ Design in [ADR-0038](./docs/adr/0038-browser-driver-layer.md).
 - `session-preflight.sh` now finds the log where the Playwright server writes it
   (`.playwright-mcp/session-*/session.md`). Before, it looked one folder too high, so Codex, Pi and
   opencode runs got no toolstream unless `QA_SESSION_LOG` was set.
+- The reminder about an unjournaled console error now names the error, and stops once it is journaled.
+
+**Measured** on one small run each (eight criteria, `tools/accuracy-harness/fixture`, Sonnet 5.6): both
+drivers gave the same eight verdicts. The QA agent read 2.5 M tokens with agent-browser and 3.3 M with
+Playwright, mostly cached; browser output was 21 k against 49 k characters; time was about the same.
 
 ### v0.12.5 — 2026-11-29 · "The census sees buttons and forms"
 
