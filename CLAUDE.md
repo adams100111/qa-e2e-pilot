@@ -37,7 +37,7 @@ commands/{qa-run,qa-roles,qa-resume,qa-dashboard}.md  /qa-run <target> [checklis
 skills/<gerund-name>/SKILL.md                    one skill each (+ scripts/ and templates/)
 scripts/{install.sh,skills.json}                 manual + npx install paths
 scripts/{qa-verify.sh,qa-ci.sh,report-to-junit.sh,memory-sync.sh,provenance.sh,
-         session-preflight.sh,block-hook.sh,capture-hook.sh,check-prereqs.sh,
+         session-preflight.sh,block-hook.sh,capture-hook.sh,session-end-hook.sh,check-prereqs.sh,
          toolstream.sh,classify-finding.sh,known-defects.sh,
          render-report.sh,render-report.js,qa-dashboard.sh,qa-dashboard.js,
          census.sh,profile.sh,journeys.sh,data-policy.sh,bug-export.sh,browser.sh,run-owner.sh}

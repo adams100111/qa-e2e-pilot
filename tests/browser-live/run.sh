@@ -55,7 +55,7 @@ b browser_navigate "{\"url\":\"$D\"}" >/dev/null
 for MS in 5 40 80 120 180; do # the alert comes during another step of the call each time
   b browser_navigate "{\"url\":\"$D?$MS#two\"}" >/dev/null
   b browser_fill_form '{"fields":[{"name":"one","target":"#f1","value":"AAA"},{"name":"two","target":"#f2","value":"BBB"}]}' >/dev/null; sleep 0.4
-  REC="$(jq -c 'select(.tool|endswith("fill_form")).args.fields|map(.name)' "$TS" | tail -1)"; b browser_handle_dialog '{"accept":true}' >/dev/null
+  REC="$(jq -c 'select(.tool|endswith("fill_form")).args.fields|map(.name)' "$TS" | tail -1)"; for _ in 1 2 3 4; do b browser_handle_dialog '{"accept":true}' >/dev/null || break; done   # fill makes two input events
   check "a dialog $MS ms after typing: only the fields that are filled are recorded" "$REC" "$(ev '["f1","f2"].map((x,i)=>document.getElementById(x).value?["one","two"][i]:"").filter(Boolean)')"
 done
 for MS in 60 250; do N="$(grep -c browser_navigate "$TS")"; T0=$SECONDS; OUT="$(b browser_navigate "{\"url\":\"$D?$MS#soon\"}")"; sleep 0.5
@@ -64,7 +64,8 @@ kill_keeper() { kill -9 "$(jq -r .keeper.pid ".qa/runs/$RUN/browser-session-main
 U0="$(node "$SK/driving-browser-qa/scripts/parse-session-log.js" "$(b session-log | jq -r .path)" | jq '[.[]|select(.code|startswith("unrecorded"))]|length')"
 b browser_evaluate '{"function":"() => { confirm(\"left\"); }"}' >/dev/null; kill_keeper; b browser_snapshot '{}' >/dev/null; check "work goes on when the watcher is killed" "$?" 0; check "its folder is removed" "$(ls -d "$TMPDIR"/qa-dialogs-* | wc -l | tr -d ' ')" "1"
 L="$(b session-log | jq -r .path)"; check "and the act it held is still ours" "$(node "$SK/driving-browser-qa/scripts/parse-session-log.js" "$L" | jq '[.[]|select(.code|startswith("unrecorded"))]|length')" "$U0"
-L="$(b session-log | jq -r .path)"; check "every act and answer is in the step log" "$(jq -r '[.steps[]|select(.command|test("^(click|dialog (accept|dismiss))"))|.command|split(" ")[0]]|join(" ")' "$L" | tr ' ' '\n' | sort | uniq -c | awk '{print $1,$2}' | paste -sd' ' -)" "5 click 17 dialog"
+L="$(b session-log | jq -r .path)"; check "every act is in the step log" "$(jq '[.steps[]|select(.command|startswith("click"))]|length' "$L")" "$(grep -c '__browser_click"' "$TS")"
+check "and every answer, once" "$(jq '[.steps[]|select(.via=="dialogs")]|length' "$L")" "$(grep -c '__browser_handle_dialog"' "$TS")"
 check "none of them is unrecorded" "$(node "$SK/driving-browser-qa/scripts/parse-session-log.js" "$L" | jq '[.[]|select(.code|startswith("unrecorded"))]|length')" "0"
 cp "$L" steps.before; b browser_click '{"target":"#c"}' >/dev/null; b browser_handle_dialog '{"accept":true}' >/dev/null; b browser_handle_dialog '{"accept":true}' >/dev/null; b session-log >/dev/null; check "an answer to no dialog is not logged as an act" "$(jq '[.steps[]|select(.via=="dialogs")]|length' "$L")" "$(( $(jq '[.steps[]|select(.via=="dialogs")]|length' steps.before) + 1 ))"
 b browser_click '{"target":"#c"}' >/dev/null; T0=$SECONDS; b browser_close '{}' >/dev/null; check "closing with a dialog open works at once" "$(( SECONDS - T0 < 20 ))" "1"; sleep 1

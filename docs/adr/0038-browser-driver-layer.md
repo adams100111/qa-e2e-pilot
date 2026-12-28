@@ -77,8 +77,9 @@ The full table is in `skills/driving-browser-qa/references/driver-capabilities.m
 - **Two runs at the same time stay apart.** A call belongs to the run of its caller, not to the run that was
   started last (`scripts/run-owner.sh`). Claude Code's hooks get a session id, and an `agent_id` for a
   subagent (measured); the shell knows the session id only. So the journal ties a session to its run, the
-  capture hook ties a subagent to the run its engine commands name, and `browser.sh --run <run-id>` says it
-  outright on every harness. A caller whose run is not known is recorded nowhere, never in another's run.
+  two hooks around a shell command tie a subagent to the run that command journaled, and `browser.sh --run <run-id>` says it
+  outright on every harness. The end of a session, also by `/clear`, gives its run back. A session without a
+  run is not recorded into a run that another session is working on.
 - `browser.driver` is one more setting, and the pinned versions need care on each release.
 - The person needs Node 22 or newer for agent-browser. Without it, `playwright` still works.
 
