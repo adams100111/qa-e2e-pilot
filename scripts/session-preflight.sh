@@ -22,10 +22,11 @@
 #     - Else resolve a session log: $QA_SESSION_LOG if set, else the
 #       newest .playwright-mcp/session-*/session.md (where the server writes it;
 #       .playwright-mcp is the --output-dir every harness profile uses) or
-#       .playwright-mcp/*.md.
+#       .playwright-mcp/*.md. Only the part written during this run counts
+#       (scripts/session-log.js).
 #     - No session log resolvable -> NO-OP. qa-verify's honest
 #       no-toolstream degrade still applies — this is not an error.
-#     - Else: run session-to-toolstream.js on the resolved log and pipe
+#     - Else: take this run's calls from the log (session-log.js --events) and pipe
 #       each emitted ndjson line through `toolstream.sh append <run-id>`
 #       (the canonical writer — it stamps seq/ts and applies redaction;
 #       this script never writes toolstream.jsonl directly).
@@ -86,14 +87,13 @@ validate_token() {
 # the caller's cwd — same trick journal-emit.sh/checkpoint.sh use.
 SCRIPT_DIR="${BASH_SOURCE[0]%/*}"
 [[ "$SCRIPT_DIR" == "${BASH_SOURCE[0]}" ]] && SCRIPT_DIR="."
-CONVERTER="${SCRIPT_DIR}/../skills/driving-browser-qa/scripts/session-to-toolstream.js"
 TOOLSTREAM_SH="${SCRIPT_DIR}/toolstream.sh"
 
 # resolve_session_log <run-id> -> stdout the session log that belongs to this run, or nothing
 # (scripts/session-log.js, shared with checkpoint.sh's capture canary).
 resolve_session_log() {
   local log
-  log="$(node "${SCRIPT_DIR}/session-log.js" "$1" 2>/dev/null)" || return 1
+  log="$(QA_BASE="$QA_BASE" node "${SCRIPT_DIR}/session-log.js" "$1" 2>/dev/null)" || return 1
   [[ -n "$log" ]] && echo "$log"
 }
 
@@ -120,7 +120,8 @@ main() {
   fi
 
   local events
-  events="$(node "$CONVERTER" "$session_log")" || die "session-preflight: session-to-toolstream.js failed on ${session_log}"
+  # only the calls that were made during this run
+  events="$(QA_BASE="$QA_BASE" node "${SCRIPT_DIR}/session-log.js" "$run_id" --events)" || die "session-preflight: could not convert ${session_log}"
 
   local line n=0
   if [[ -n "$events" ]]; then

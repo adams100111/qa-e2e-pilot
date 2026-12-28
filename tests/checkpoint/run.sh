@@ -1502,9 +1502,25 @@ write_real_session_log "$CP7B_DIR/.playwright-mcp/session-17/session.md"
 ( cd "$CP7B_DIR" || exit 1; unset QA_SESSION_LOG QA_NETWORK_LOG; bash "$SCRIPT" cp7b C1 pass >/dev/null 2>&1 )
 check "CP7b: a session log in its own folder is a driver log" "$(cp_field "$CP7B_DIR" cp7b channel)" "driver-log"
 mkdir "$CP7B_DIR/.playwright-mcp/session-18"; echo '# session' > "$CP7B_DIR/.playwright-mcp/session-18/session.md"; touch -t 203001010000 "$CP7B_DIR/.playwright-mcp/session-18/session.md"
+rm -rf "$CP7B_DIR/.qa/runs/cp7b"   # another run beside the same log would make its owner unknown
 ( cd "$CP7B_DIR" || exit 1; unset QA_SESSION_LOG QA_NETWORK_LOG; bash "$SCRIPT" cp7c C1 pass >/dev/null 2>&1; rm -f .qa/runs/cp7c/toolstream.jsonl; bash "${SCRIPT%/skills/*}/scripts/session-preflight.sh" cp7c > sp.out 2>&1 )
 check "CP7c: a newer log without calls does not hide the good one" "$(cp_field "$CP7B_DIR" cp7c channel)" "driver-log"
 check "CP7c: and session-preflight reads the same log" "$(grep -c "session-17/session.md" "$CP7B_DIR/sp.out")" "1"
+
+# --- CP7e: one Playwright server, two runs, one log. Each run gets its own calls only.
+CP7E_DIR="$WORK/cp-pwmcp-shared"; E_LOG="$CP7E_DIR/.playwright-mcp/session-1/session.md"; mkdir -p "${E_LOG%/*}"
+EMIT="${SCRIPT%/*}/journal-emit.sh"; SPF="${SCRIPT%/skills/*}/scripts/session-preflight.sh"
+e_call() { printf '\n### Tool call: browser_click\n- Result\n```json\n{\n  "code": "await page.locator(\x27#%s\x27).click();"\n}\n```\n' "$1" >> "$E_LOG"; }
+e_codes() { python3 -c 'import json,sys; print(",".join(json.loads(l)["args"]["code"].split("#")[1].split("\x27")[0] for l in open(sys.argv[1])))' "$CP7E_DIR/.qa/runs/$1/toolstream.jsonl" 2>/dev/null; }
+( cd "$CP7E_DIR" || exit 1; unset QA_SESSION_LOG QA_NETWORK_LOG; e_call before; bash "$EMIT" phase e1 verify >/dev/null; e_call one
+  sleep 0.05; bash "$EMIT" phase e2 verify >/dev/null; bash "$SCRIPT" e2 C1 pass >/dev/null 2>&1; e_call two
+  bash "$EMIT" phase e3 verify >/dev/null; e_call three; for R in e1 e2 e3; do bash "$SPF" $R >/dev/null 2>&1; done
+  bash "$SCRIPT" late C1 pass >/dev/null 2>&1 )
+check "CP7e: the first run gets its own call" "$(e_codes e1)" "one"
+check "CP7e: the second gets its own" "$(e_codes e2)" "two"
+check "CP7e: the third gets its own" "$(e_codes e3)" "three"
+check "CP7e: before its own first call a run has no capture" "$(cp_field "$CP7E_DIR" e2 channel)" "none"
+check "CP7e: a run with no journal from its start is not given a shared log" "$(cp_field "$CP7E_DIR" late channel)" "none"
 
 # --- CP7d: a log from before the run belongs to another run and is no capture of this one
 CP7D_DIR="$WORK/cp-pwmcp-old"; mkdir -p "$CP7D_DIR/.playwright-mcp/session-1" "$CP7D_DIR/.qa/runs/cp7d"

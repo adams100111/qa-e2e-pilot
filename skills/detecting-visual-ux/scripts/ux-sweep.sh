@@ -10,7 +10,7 @@
 #       optional string `message` (capped at 200 characters), `axis`, `observedIn` (the criterion
 #       whose page visit saw it) and object `variant` {viewport?, locale?, colorScheme?}. Other keys
 #       are dropped. Prints `added` or `exists`. The file is rewritten atomically (temp file in the
-#       run dir, then mv) under a lock directory, so parallel lanes cannot lose an entry.
+#       run dir, then mv) under a lock file, so parallel lanes cannot lose an entry.
 #   ux-sweep.sh list <run-dir>
 #       Prints the outsidePlan array (compact, sorted keys, raw UTF-8); `[]` when the file is absent.
 #
@@ -70,13 +70,15 @@ fi
 
 lock="$run_dir/.ux-sweep.lock"
 tries=0
-until mkdir "$lock" 2>/dev/null; do
+# Not mkdir: that of uutils coreutils 0.10 (newer Ubuntu) can succeed for two callers at once. With
+# noclobber the shell itself opens the file with O_EXCL.
+until ( set -C; : > "$lock" ) 2>/dev/null; do
   tries=$((tries + 1))
   [ "$tries" -lt 200 ] || fail "could not take the lock $lock (remove it if no run is writing)"
   sleep 0.05
 done
 tmp=""
-cleanup() { rmdir "$lock" 2>/dev/null; [ -n "$tmp" ] && rm -f "$tmp"; }
+cleanup() { rm -f "$lock"; [ -n "$tmp" ] && rm -f "$tmp"; }
 trap cleanup EXIT INT TERM
 tmp="$(mktemp "$run_dir/.ux-sweep.XXXXXX")" || fail "cannot create a temp file in $run_dir"
 

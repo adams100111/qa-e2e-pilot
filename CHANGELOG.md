@@ -33,8 +33,8 @@ Design in [ADR-0038](./docs/adr/0038-browser-driver-layer.md).
 
 - The Playwright MCP server for Codex, Pi and opencode is pinned to 0.0.88 and uses Playwright's own
   Chromium, so Google Chrome is not needed. Add `"--browser", "chromium"` to an existing entry.
-- A Playwright session log counts only for the run it was written in. An older log in `.playwright-mcp/`
-  used to make a run without any capture look verified.
+- Only the part of a Playwright session log that was written during a run counts for it. A log from an
+  earlier run, or from another run on the same server, used to make a run without capture look verified.
 - A `cdpEndpoint` must be an http(s) or ws(s) URL, or `host:port`, which is read as http. Pre-flight
   stops for anything else and never prints a login or token in it.
 - During a run on Claude Code, a raw `agent-browser` shell command is refused. Use `browser.sh`.
@@ -48,6 +48,8 @@ Design in [ADR-0038](./docs/adr/0038-browser-driver-layer.md).
   (`.playwright-mcp/session-*/session.md`). Before, it looked one folder too high, so Codex, Pi and
   opencode runs got no toolstream unless `QA_SESSION_LOG` was set.
 - `record-evidence.sh --source-ref` no longer refuses a pointer to a large event as naming no event.
+- Findings added by parallel lanes are no longer lost where `mkdir` is not exclusive (uutils coreutils
+  0.10, in newer Ubuntu releases); the UX sweep and the journal merge used it as a lock.
 - The reminder about an unjournaled console error now names the error, and stops once it is journaled.
 
 **Measured** on one small run each (eight criteria, `tools/accuracy-harness/fixture`, Sonnet 5.6): both

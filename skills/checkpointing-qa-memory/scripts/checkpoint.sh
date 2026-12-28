@@ -285,9 +285,7 @@ detect_capture_channel() {
     echo "driver-log"
     return 0
   fi
-  local session_log
-  session_log="$(resolve_session_log_for "$run_id")"
-  if [[ -n "$session_log" ]] && session_log_yields_events "$session_log"; then
+  if session_log_yields_events "$run_id"; then
     echo "driver-log"
     return 0
   fi
@@ -329,46 +327,15 @@ driver_network_log_resolvable() {
   return 1
 }
 
-# resolve_session_log_for <run-id> -> stdout the --save-session log that belongs to this run, or nothing.
-# The answer comes from scripts/session-log.js, which session-preflight.sh uses too, so the canary
-# never names a log that would not be converted, nor one that another run wrote.
-resolve_session_log_for() {
-  command -v node >/dev/null 2>&1 || return 0
-  local here="${BASH_SOURCE[0]%/*}"
-  [[ "$here" == "${BASH_SOURCE[0]}" ]] && here="."
-  node "${here}/../../../scripts/session-log.js" "$1" 2>/dev/null || true
-}
-
-# session_log_yields_events <session-log> -> 0 when session-to-toolstream.js
-# converts that log into AT LEAST ONE toolstream event — i.e. when
-# session-preflight.sh would derive a real toolstream from it, rather than
-# printing "no session log / 0 events" and exiting 0.
-#
-# Runs the CONVERTER only, never session-preflight.sh itself: the preflight
-# WRITES .qa/runs/<run-id>/toolstream.jsonl, and a toolstream written from
-# inside this probe would silently flip the channel on the next upsert. This
-# probe is read-only. Counts non-blank stdout lines — exactly the lines
-# session-preflight.sh would feed to `toolstream.sh append`.
-#
-# No node (or a converter that fails) -> no derivable toolstream -> not a
-# driver-log channel. That is the honest answer, not an error: a harness that
-# cannot convert its session log has no independent capture.
+# session_log_yields_events <run-id> -> 0 when a --save-session log holds at least one call made during
+# this run. scripts/session-log.js decides, as it does for session-preflight.sh, so the canary never
+# counts a log that would not be converted, nor calls that belong to another run.
 session_log_yields_events() {
-  local session_log="$1"
   command -v node >/dev/null 2>&1 || return 1
-  local converter="${BASH_SOURCE[0]%/*}"
-  [[ "$converter" == "${BASH_SOURCE[0]}" ]] && converter="."
-  converter="${converter}/../../driving-browser-qa/scripts/session-to-toolstream.js"
-  [[ -f "$converter" ]] || return 1
-  local events line
-  events="$(node "$converter" "$session_log" 2>/dev/null)" || return 1
-  [[ -n "$events" ]] || return 1
-  while IFS= read -r line; do
-    if [[ -n "$line" ]]; then
-      return 0
-    fi
-  done <<< "$events"
-  return 1
+  local here="${BASH_SOURCE[0]%/*}" events
+  [[ "$here" == "${BASH_SOURCE[0]}" ]] && here="."
+  events="$(QA_BASE="$QA_BASE" node "${here}/../../../scripts/session-log.js" "$1" --events 2>/dev/null)" || return 1
+  [[ -n "$events" ]]
 }
 
 build_capture_probed_event() {
@@ -1666,7 +1633,7 @@ cmd_upsert() {
   if [[ ! -s "$journal_path" ]]; then
     local run_started_event
     run_started_event="$(build_run_started_event "$run_id")"
-    QA_ENGINE="$eng" PATH="$ext_path" "$BASH" "$journal_sh" append "$run_id" "$run_started_event" \
+    QA_JOURNAL_STARTED_LATE=1 QA_ENGINE="$eng" PATH="$ext_path" "$BASH" "$journal_sh" append "$run_id" "$run_started_event" \
       || die "Failed to append the run_started event to the journal for run '${run_id}'."
     write_latest "$run_id"
   fi

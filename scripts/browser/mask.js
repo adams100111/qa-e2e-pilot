@@ -72,10 +72,63 @@ function quotedParts(s) {
   return parts;
 }
 
+const object = (text) => { try { const v = JSON.parse(text); return !!v && typeof v === 'object'; } catch (e) { return false; } };
+const unquoted = (w) => (/^'[^']*'$/.test(w) ? w.slice(1, -1) : /^"(?:[^"\\]|\\[\s\S])*"$/.test(w) ? w.slice(1, -1).replace(/\\(["\\$`])/g, '$1') : w);
+
+// `… | browser.sh <verb> -`: whatever builds the input can hold the typed text in any form (a printf
+// argument, a jq program), so every literal there goes. Kept: command names, flags, "$names", printf
+// formats, cat's files, and JSON objects, whose typed values maskCommand takes out itself.
+function maskFeeds(s, vars) {
+  const calls = [...s.matchAll(/browser\.sh\b[^\n;|&]{0,200}?\s-(?=[\s;|&<)]|$)/g)];
+  if (!calls.length) return s;
+  const parts = quotedParts(s), endAt = new Map(parts), startAt = new Map(parts.map(([a, b]) => [b, a]));
+  const breaks = (i) => ((s[i] === ';' || (s[i] === '&' && s[i - 1] !== '>' && s[i + 1] !== '>') || (s[i] === '\n' && !/\|[ \t]*$/.test(s.slice(Math.max(0, i - 20), i)))) && s[i - 1] !== '\\');
+  const edits = [];
+  let covered = s.length;
+  for (const c of calls.reverse()) {
+    if (c.index >= covered) continue;
+    // back to where this pipeline starts, taking a { group } or ( group ) in it as a whole
+    let from = c.index, depth = 0;
+    const holder = parts.find(([a, b]) => a < c.index && c.index < b); if (holder) from = holder[0];
+    while (from > 0) {
+      const i = from - 1;
+      if (startAt.has(from)) { from = startAt.get(from); continue; }
+      if (s[i] === ')' || s[i] === '}') depth++;
+      else if (s[i] === '(' || s[i] === '{') { if (!depth) break; depth--; } else if (!depth && breaks(i)) break;
+      from = i;
+    }
+    const feed = [];                              // [from, to, only what is quoted or a here-string]
+    if (/\|\s*(?:\w+=\S*\s+|(?:command|exec|env|bash|sh)\s+)*["']?[^\s|]*$/.test(s.slice(Math.max(from, c.index - 400), c.index))) feed.push([from, c.index, false]);
+    let to = c.index + c[0].length; const tail = to;
+    while (to < s.length && !breaks(to) && s[to] !== '|') to = endAt.has(to) ? endAt.get(to) : to + 1;
+    feed.push([tail, to, true]);
+    covered = from;
+    for (const [a, b, after] of feed) {
+      let first = true, cat = false, here = false;
+      for (let i = a; i < b;) {
+        if (!endAt.has(i) && /[\s|;&(){}<>]/.test(s[i])) { if (/[|;&({\n]/.test(s[i])) first = true; if (s.startsWith('<<<', i)) here = true; i++; continue; }
+        const w0 = i; let quotes = false;
+        while (i < b && (endAt.has(i) || !/[\s|;&(){}<>]/.test(s[i]))) { if (endAt.has(i)) { quotes = true; i = endAt.get(i); } else i += s[i] === '\\' ? 2 : 1; }
+        const w = s.slice(w0, Math.min(i, b)), name = first && !quotes; let keep = 0;
+        for (const v of w.matchAll(/\$\{?(\w+)/g)) vars.add(v[1]);
+        if (name && !/^\w+=/.test(w)) { first = false; cat = w === 'cat'; continue; }
+        const eq = /^(?:-[\w-]*|\w+)=/.exec(w); if (eq) keep = eq[0].length; else first = false;
+        const v = w.slice(keep);
+        if (!v || (after && !quotes && !here) || cat || /^"?\$\{?\w+\}?"?$/.test(v) || /^['"]?(?:%s|\\n)+['"]?$/.test(v) || (!keep && /^-[\w-]*$/.test(v)) || object(unquoted(v))) { here = false; continue; }
+        here = false; edits.push([w0 + keep, w0 + w.length]);
+      }
+    }
+  }
+  let out = '', at = 0;
+  for (const [a, b] of edits.sort((x, y) => x[0] - y[0])) { if (a < at) continue; out += s.slice(at, a) + '<typed value>'; at = b; }
+  return out + s.slice(at);
+}
+
 function maskCommand(command) {
-  let s = String(command);
+  const vars = new Set();
+  let s = maskFeeds(String(command), vars);
   const named = new Set([...s.matchAll(/(?:text|value)Env\\{0,16}["']?\s{0,20}:\s{0,20}\\{0,16}["']?(\w+)/g)].map((m) => m[1]));
-  s = s.replace(new RegExp(String.raw`(^|[\s;&|(])(\w+)=` + SHELL_VALUE, 'g'), (m, pre, k) => (named.has(k) || isSecret(k) ? pre + k + '=<redacted>' : m));
+  s = s.replace(new RegExp(String.raw`(^|[\s;&|(])(\w+)=` + SHELL_VALUE, 'g'), (m, pre, k, v) => (named.has(k) || isSecret(k) || (vars.has(k) && v !== '<typed' && !object(unquoted(v))) ? pre + k + '=<redacted>' : m));
   s = s.replace(new RegExp(String.raw`(--arg(?:json)?\s+\w+\s+)` + SHELL_VALUE, 'g'), (m, head) => head + '<typed value>');
   const parts = quotedParts(s);
   let out = '', at = 0, p = 0;

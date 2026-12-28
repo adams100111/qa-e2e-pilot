@@ -758,8 +758,13 @@ cmdline "bash s/browser.sh browser_type '{\"target\":\"#otp\",\"text\":493817}'"
 cmdline "jq -n '{target:\"#p\",text:\"S3CRET\"}' | bash s/browser.sh browser_type -"; not_contains "a value under an unquoted name is masked" "$CL" "S3CRET"; contains "and the rest stays" "$CL" "browser_type -"
 cmdline "bash s/browser.sh browser_type '{\"text\":\"it'\\''; zz-tail\"}'; curl http://h/after"; not_contains "a value with a shell-quoted apostrophe is masked to its end" "$CL" "zz-tail"; contains "and the next command stays" "$CL" "curl http://h/after"
 cmdline $'bash s/browser.sh browser_type - <<\'EOF\'\n{"target":"#n","text":"it\'s; zz-doc"}\nEOF\ncurl http://h/next'; not_contains "so is one in a heredoc" "$CL" "zz-doc"; contains "and what follows stays" "$CL" "curl http://h/next"
-S0=$SECONDS; node -e 'const {maskCommand,maskBody}=require(process.argv[1]);maskCommand("browser.sh \"text\":\""+"\\\\\"".repeat(100000));maskCommand("\\".repeat(200000));maskBody("name=\"a\"\r\n".repeat(20000))' "$ROOT/scripts/browser/mask.js"; check "masking long input is quick" "$(( SECONDS - S0 < 5 ))" "1"
+for C in "printf '{\"text\":\"%s\"}' 'S3CRET' | bash s/browser.sh browser_type -" "printf '{\"text\":\"%s\"}' S3CRET 2>&1 | bash s/browser.sh browser_type -" "jq -n '.text=\"S3CRET\"' | bash \"\$K/scripts/browser.sh\" browser_type -" "jq -n '{text:(\"S3CRET\")}' | bash s/browser.sh browser_type -" "jq -n --arg=t S3CRET '{text:\$t}' | bash s/browser.sh browser_type -" "V=S3CRET; printf '{\"text\":\"%s\"}' \"\$V\" | bash s/browser.sh browser_type -" "{ echo a; echo '\"S3CRET\"'; } | bash s/browser.sh browser_type -" "bash s/browser.sh browser_type - <<< \"\$(jq -n '.text=\"S3CRET\"')\"" "bash s/browser.sh browser_type - < <(jq -n '.text=\"S3CRET\"')"; do
+  cmdline "$C"; not_contains "masked where it feeds the call: ${C:0:42}" "$CL" "S3CRET"; contains "and the call stays" "$CL" "browser_type -"
+done
+cmdline "curl http://h/before; printf '%s' '{\"target\":\"#kept\",\"text\":\"S3CRET\"}' | bash s/browser.sh browser_type -; grep 'also kept' f"; not_contains "JSON given to printf loses its typed value" "$CL" "S3CRET"
+for K in http://h/before '#kept' 'also kept'; do contains "but not $K" "$CL" "$K"; done
+S0=$SECONDS; node -e 'const {maskCommand,maskBody}=require(process.argv[1]);maskCommand("browser.sh \"text\":\""+"\\\\\"".repeat(100000));maskCommand("\\".repeat(200000));maskCommand("x | browser.sh t - ".repeat(10000));maskCommand("{ (".repeat(50000)+"| browser.sh t -");maskBody("name=\"a\"\r\n".repeat(20000))' "$ROOT/scripts/browser/mask.js"; check "masking long input is quick" "$(( SECONDS - S0 < 5 ))" "1"
 check "an oversized call is still recorded" "$(grep -c mcp__pw__browser_evaluate "$(TF)")" "1"
-check "browser.sh calls are still listed" "$(jq -rs '[.[]|select(.tool=="Bash")]|length' "$(TF)")" "12"
+check "browser.sh calls are still listed" "$(jq -rs '[.[]|select(.tool=="Bash")]|length' "$(TF)")" "22"
 
 echo "---"; echo "PASS=$PASS FAIL=$FAIL"; [[ "$FAIL" -eq 0 ]]

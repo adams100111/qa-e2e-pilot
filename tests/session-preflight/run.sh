@@ -166,5 +166,9 @@ check "case 4: bad run-id ('bad/id') -> non-zero exit" "$([[ "$RC4" -ne 0 ]] && 
 check "case 4b: bad run-id ('../escape') -> non-zero exit" "$([[ "$RC4B" -ne 0 ]] && echo yes)" "yes"
 
 echo "---"
+# QA_BASE moves the runs folder, for the log lookup too
+WORKB="$(mktemp -d)"; mkdir -p "$WORKB/alt/runs/rb" "$WORKB/.playwright-mcp"; cp "$WORK1/.playwright-mcp/session.md" "$WORKB/.playwright-mcp/"
+check "QA_BASE is honoured" "$( cd "$WORKB" && QA_BASE=alt/runs bash "$ROOT/scripts/session-preflight.sh" rb | grep -c derived )" "1"; rm -rf "$WORKB"
+
 echo "session-preflight: PASS=$PASS FAIL=$FAIL"
 [[ "$FAIL" -eq 0 ]]

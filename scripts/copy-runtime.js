@@ -56,27 +56,34 @@ function moveAside(from, name) {
   }
 }
 
-// The lock is a folder that holds one file, named after its holder. Only that very file is ever
-// removed, and the folder only when it is empty, so a late waiter cannot take away the next holder's lock.
+// The lock is a folder that holds one file, named after its holder. It is renamed into place with that
+// file already in it, which only works while nobody holds it. Only that very file is ever removed, and
+// the folder only when it is empty, so a late waiter cannot take away the next holder's lock.
 function lock() {
-  const dir = at(LOCK), me = process.pid + '-' + crypto.randomBytes(6).toString('hex') + '@' + os.hostname().replace(/[^\w.-]/g, '_');
-  const until = Date.now() + 60000; let emptySince = 0;
-  const quiet = (fn) => { try { fn(); } catch (e) { /* someone else was first */ } };
-  fs.mkdirSync(path.dirname(dir), { recursive: true });
+  const dir = at(LOCK), host = os.hostname().replace(/[^\w.-]/g, '_');
+  const me = process.pid + '-' + crypto.randomBytes(6).toString('hex') + '@' + host, staged = dir + '-' + me;
+  const until = Date.now() + 60000;
+  const quiet = (fn) => { try { return fn(); } catch (e) { return null; } }; // someone else was first
+  const dead = (name) => {
+    const m = /^(\d+)-[0-9a-f]+@(.*)$/.exec(name);
+    if (!m || m[2] !== host) return false;
+    try { process.kill(Number(m[1]), 0); return false; } catch (e) { return e.code === 'ESRCH'; }
+  };
+  const drop = (d, name) => { quiet(() => fs.unlinkSync(path.join(d, name))); quiet(() => fs.rmdirSync(d)); };
+  process.on('exit', () => { drop(staged, me); });
   for (;;) {
     try {
-      fs.mkdirSync(dir); fs.writeFileSync(path.join(dir, me), '', { flag: 'wx' });
-      const release = () => { quiet(() => fs.unlinkSync(path.join(dir, me))); quiet(() => fs.rmdirSync(dir)); };
-      process.on('exit', release); return release;
-    } catch (e) { if (e.code !== 'EEXIST' && e.code !== 'ENOENT') throw e; }
-    let names = []; try { names = fs.readdirSync(dir); } catch (e) { continue; }
-    if (!names.length) { emptySince = emptySince || Date.now(); if (Date.now() - emptySince > 3000) quiet(() => fs.rmdirSync(dir)); } else emptySince = 0;
-    for (const n of names) {
-      const m = /^(\d+)-[0-9a-f]+@(.*)$/.exec(n);
-      if (!m || m[2] !== me.split('@')[1]) continue;
-      let gone = false; try { process.kill(Number(m[1]), 0); } catch (e) { gone = e.code === 'ESRCH'; }
-      if (gone) { quiet(() => fs.unlinkSync(path.join(dir, n))); quiet(() => fs.rmdirSync(dir)); }
-    }
+      fs.mkdirSync(staged, { recursive: true }); fs.writeFileSync(path.join(staged, me), '');
+      fs.renameSync(staged, dir);
+      const release = () => drop(dir, me);
+      process.on('exit', release);
+      for (const n of quiet(() => fs.readdirSync(path.dirname(dir))) || []) { // left by a run that was killed
+        const name = n.slice(path.basename(dir).length + 1);
+        if (n.startsWith(path.basename(dir) + '-') && dead(name)) drop(path.join(path.dirname(dir), n), name);
+      }
+      return release;
+    } catch (e) { if (!['EEXIST', 'ENOTEMPTY', 'ENOENT', 'EPERM', 'EBUSY'].includes(e.code)) throw e; }
+    for (const n of quiet(() => fs.readdirSync(dir)) || []) if (dead(n)) drop(dir, n);
     if (Date.now() > until) stop('another install or removal is working in ' + DEST + ' (' + dir + '). Nothing was changed.');
     Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50);
   }
@@ -86,7 +93,9 @@ function lock() {
 function realParent(p) {
   let d = path.dirname(p); const missing = [];
   while (!fs.existsSync(d)) {
-    if (stat(d)) stop(d + ' is a link to nothing. Remove it and run this again.');
+    const st = stat(d);
+    if (st && !st.isSymbolicLink()) continue;              // made just now by a run at the same time
+    if (st) stop(d + ' is a link to nothing. Remove it and run this again.');
     missing.unshift(path.basename(d)); d = path.dirname(d);
   }
   return path.join(fs.realpathSync(d), ...missing);
@@ -187,15 +196,18 @@ if (REMOVE) {
   rels.forEach(checkPlace); sweep(rels);
   each(rels, (rel) => removeOne(rel, files));
   if (failed) stop(failed + ' file(s) could not be removed. Fix the cause above and run this again.');
-  fs.rmSync(at(LIST), { force: true }); release();
-  for (const d of ['scripts/browser', 'scripts', 'adapters/census', 'adapters', '.qa']) { try { fs.rmdirSync(at(d)); } catch (e) { /* not empty, a link, or not there */ } }
+  fs.rmSync(at(LIST), { force: true });
+  const prune = (d) => { try { fs.rmdirSync(at(d)); } catch (e) { /* not empty, a link, or not there */ } };
+  ['scripts/browser', 'adapters/census', 'adapters', '.qa'].forEach(prune);
+  release(); prune('scripts');
   say('removed the engine\'s runtime files from ' + DEST);
 } else {
   fs.mkdirSync(DEST, { recursive: true });
   if (fs.realpathSync(DEST) === ROOT) stop(DEST + ' is the engine itself', 2);
   const list = shipped;
-  [LIST, ...list].forEach(checkPlace);
+  checkPlace(LIST);
   lock();
+  list.forEach(checkPlace);
   const files = load(), gone = Object.keys(files).filter((r) => !list.includes(r));
   gone.forEach(checkPlace); sweep(list.concat(gone));
   for (const rel of list) { const st = stat(at(rel)); if (st && st.isDirectory()) stop(at(rel) + ' is a folder, and a file belongs there. Nothing was changed.'); }

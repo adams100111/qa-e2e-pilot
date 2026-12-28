@@ -282,7 +282,7 @@ check "and leaves no half-written files" "$(find "$D" -name '*qa-e2e-pilot-tmp-*
 cat > "$W/slow.js" <<'JS'
 const fs = require('fs'); for (const f of ['renameSync', 'linkSync']) { const o = fs[f]; fs[f] = (...a) => { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, Math.random() * 12); return o.apply(fs, a); }; }
 JS
-LOST=""; for n in 1 2 3 4 5 6; do new; echo mine > "$F"
+LOST=""; for n in 1 2 3 4 5 6 7 8; do new; echo mine > "$F"
   for i in 1 2 3 4; do NODE_OPTIONS="--require $W/slow.js" bash "$E/scripts/copy-runtime.sh" "$D" >/dev/null 2>&1 & done; wait
   [ "$(cat "$F")" = a1 ] || LOST="$LOST install:$n"; cr --remove; [ "$(cat "$F" 2>/dev/null)" = mine ] || LOST="$LOST lost:$n"
 done; check "installs at the same time lose nothing" "$LOST" ""

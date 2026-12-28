@@ -45,11 +45,11 @@
 #
 # LOCKING: prefers `flock -x` on a fd opened against .journal.lock (released
 # automatically when this process exits, even on a crash/kill). If `flock`
-# is not on PATH, degrades to a `mkdir`-based lock (.journal.lock.d — mkdir
-# is atomic across processes) and prints a NOTE about the fallback.
+# is not on PATH, degrades to a lock file made with noclobber (.journal.lock.d —
+# O_EXCL, atomic across processes) and prints a NOTE about the fallback.
 #
 # DEPENDENCIES: bash, coreutils (find, sort, basename, dirname, mkdir, rm,
-# cat, sleep — the last used by the mkdir-lock retry loop), and EITHER jq OR
+# cat, sleep — the last used by the lock-file retry loop), and EITHER jq OR
 # python3 (jq preferred; QA_ENGINE can force either —
 # see has_jq below, same convention as journal.sh/fold.sh). No node, no
 # `grep -P`/perl.
@@ -371,7 +371,7 @@ main() {
   local run_dir="${QA_BASE}/${run_id}"
   local main_file="${run_dir}/journal.ndjson"
   local lock_file="${run_dir}/.journal.lock"
-  local mkdir_lock="${run_dir}/.journal.lock.d"
+  local excl_lock="${run_dir}/.journal.lock.d"
 
   has_jq || has_py || die "journal-merge.sh needs either 'jq' or 'python3' on PATH."
 
@@ -384,25 +384,27 @@ main() {
     exec 200>"$lock_file"
     flock -x 200 || die "journal-merge.sh: failed to acquire flock on ${lock_file}."
   else
-    echo "NOTE: 'flock' not found on PATH — falling back to a mkdir-based lock (${mkdir_lock})." >&2
+    echo "NOTE: 'flock' not found on PATH — falling back to a lock file (${excl_lock})." >&2
     # rm -rf, not rmdir: rmdir is not in this script's documented dependency
     # list (only rm is) — using it here would silently no-op the cleanup
     # under a minimal PATH (masked by the `|| true`), leaving a stale lock
     # directory behind. rm -rf also tolerates the directory not being
     # perfectly empty, which rmdir would refuse.
     local waited=0 max_iters="${JM_LOCK_TIMEOUT_ITERS:-150}"
-    until mkdir "$mkdir_lock" 2>/dev/null; do
+    # A file made with noclobber (O_EXCL), not mkdir: the mkdir of uutils coreutils 0.10 can succeed for
+    # two callers at once.
+    until ( set -C; : > "$excl_lock" ) 2>/dev/null; do
       sleep 0.2
       waited=$((waited + 1))
       if (( waited > max_iters )); then
         # No trap installed yet: dying here must NOT touch the holder's lock.
-        die "journal-merge.sh: timed out waiting for mkdir-lock ${mkdir_lock}."
+        die "journal-merge.sh: timed out waiting for lock ${excl_lock}."
       fi
     done
     # ONLY the acquirer cleans up — the trap is installed strictly AFTER
     # acquisition so a timed-out/killed waiter can never rm the holder's
     # live lock (audit-2 W1-4). rm -rf, not rmdir: see original rationale.
-    trap 'rm -rf "'"$mkdir_lock"'" 2>/dev/null || true' EXIT
+    trap 'rm -rf "'"$excl_lock"'" 2>/dev/null || true' EXIT
   fi
 
   do_merge "$run_dir" "$main_file"

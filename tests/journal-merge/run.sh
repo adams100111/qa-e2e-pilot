@@ -127,7 +127,7 @@ check "seq-gap: fold exit 0 (does not abort)" "$rc_gfold" "0"
 check "seq-gap: anomaly present" "$(get "$GANOM" '[.anomalies[] | select(.rule=="seq-gap" and .after==2)] | length')" "1"
 
 # ---------------------------------------------------------------------------
-# mkdir-lock degrade: mask `flock` off PATH (fakebin with everything else
+# lock-file degrade: mask `flock` off PATH (fakebin with everything else
 # journal-merge.sh needs) and confirm the merge still runs correctly and
 # prints the NOTE about the fallback.
 # ---------------------------------------------------------------------------
@@ -143,21 +143,21 @@ if command -v jq >/dev/null 2>&1; then
     tp="$(command -v "$tool" 2>/dev/null || true)"
     [[ -n "$tp" ]] && ln -sf "$tp" "$FAKEBIN/$tool"
   done
-  # deliberately NOT symlinking flock -- forces the mkdir-lock fallback.
+  # deliberately NOT symlinking flock -- forces the lock-file fallback.
 
   DRUNDIR="$WORK/.qa/runs/$DRUN"
   ( cd "$WORK" && PATH="$FAKEBIN" "$BASH_BIN" "$M" "$DRUN" >"$WORK/degrade.out" 2>"$WORK/degrade.err" ); rc_degrade=$?
-  check "mkdir-lock degrade: exit 0" "$rc_degrade" "0"
-  check "mkdir-lock degrade: NOTE printed" \
-    "$(grep -c "mkdir-based lock" "$WORK/degrade.err" | tr -d ' ')" "1"
-  check "mkdir-lock degrade: merge actually happened" \
+  check "lock-file degrade: exit 0" "$rc_degrade" "0"
+  check "lock-file degrade: NOTE printed" \
+    "$(grep -c "to a lock file" "$WORK/degrade.err" | tr -d ' ')" "1"
+  check "lock-file degrade: merge actually happened" \
     "$(wc -l < "$DRUNDIR/journal.ndjson" | tr -d ' ')" "2"
-  check "mkdir-lock degrade: child file removed" \
+  check "lock-file degrade: child file removed" \
     "$([[ -f "$DRUNDIR/journal.a.ndjson" ]] && echo exists || echo gone)" "gone"
-  check "mkdir-lock degrade: no leftover lock dir" \
-    "$([[ -d "$DRUNDIR/.journal.lock.d" ]] && echo exists || echo gone)" "gone"
+  check "lock-file degrade: no leftover lock dir" \
+    "$([[ -e "$DRUNDIR/.journal.lock.d" ]] && echo exists || echo gone)" "gone"
 else
-  echo "SKIP - mkdir-lock degrade: jq not present on this host"
+  echo "SKIP - lock-file degrade: jq not present on this host"
 fi
 
 # ---------------------------------------------------------------------------
@@ -165,7 +165,7 @@ fi
 # journal-merge.sh too (not just fold.jq/fold.py), against a `jq` on PATH
 # that always fails. Combines with the flock-absent fakebin above (no flock
 # in POISONBIN either) so this also doubles as a second, independent
-# mkdir-lock-degrade proof under the python3 engine.
+# lock-file-degrade proof under the python3 engine.
 # ---------------------------------------------------------------------------
 if command -v python3 >/dev/null 2>&1; then
   PRUN=poisoned-run
@@ -180,7 +180,7 @@ if command -v python3 >/dev/null 2>&1; then
   done
   printf '#!/bin/sh\nexit 1\n' > "$POISONBIN/jq"
   chmod +x "$POISONBIN/jq"
-  # deliberately no flock in POISONBIN -- exercises the mkdir-lock fallback
+  # deliberately no flock in POISONBIN -- exercises the lock-file fallback
   # simultaneously with the engine override.
 
   PRUNDIR="$WORK/.qa/runs/$PRUN"
